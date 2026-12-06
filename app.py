@@ -236,6 +236,9 @@ def training_flow(model_choice, custom_id, task, dataset_path, epochs, batch, gr
     train_losses, val_losses, steps, history = [], [], [], []
     
     for update in train_model(config, dataset_path):
+        if update.get('error'):
+            yield "\n".join(logs + [f"❌ {update['error']}"]), None, f"❌ Training failed: {update['error'][:100]}", gpu_html(), "<div>Data: 0%</div>", "<div>Results: Training failed</div>", code, eff_html
+            return
         m = update['metrics']
         logs.append(update['log'])
         train_losses.append(m['train_loss'])
@@ -806,7 +809,23 @@ with gr.Blocks(title="LLM Forge - Easy LLM Builder") as app:
             try: return float(str(x).split(' - ')[0].strip().split()[0])
             except: return default
     scratch_arch.change(on_scratch_change, [scratch_arch], [scratch_arch_info])
-    scratch_train_btn.click(lambda *args: list(train_from_scratch({"model_name": args[0], "architecture": args[1].split(' - ')[0], "num_layers": int(args[2]), "hidden_size": int(args[3]), "num_heads": int(args[4]), "intermediate_size": int(args[5]), "vocab_size": int(args[6]), "context_length": int(args[7]), "tokenizer_type": args[8].split(' - ')[0], "train_tokenizer": args[9], "epochs": int(args[11]), "batch_size": int(args[12]), "lr": safe_float(args[13])}, args[10]))[-1], [scratch_model_name, scratch_arch, scratch_layers, scratch_hidden, scratch_heads, scratch_inter, scratch_vocab, scratch_context, scratch_tok_type, scratch_train_tok, dataset_path, scratch_epochs, scratch_batch, scratch_lr], [scratch_logs])
+    def scratch_wrapper(*args):
+        cfg = {"model_name": args[0], "architecture": args[1].split(' - ')[0], "num_layers": int(args[2]), "hidden_size": int(args[3]), "num_heads": int(args[4]), "intermediate_size": int(args[5]), "vocab_size": int(args[6]), "context_length": int(args[7]), "tokenizer_type": args[8].split(' - ')[0], "train_tokenizer": args[9], "epochs": int(args[11]), "batch_size": int(args[12]), "lr": safe_float(args[13]), "dataset_path": args[10]}
+        try:
+            logs = []
+            for upd in train_from_scratch(cfg, args[10]):
+                if upd.get("error"):
+                    logs.append(f"❌ {upd['error']}")
+                    break
+                logs.append(upd.get("log", ""))
+                if upd.get("finished"):
+                    logs.append("✅ Done - model saved to scratch_models/")
+                    break
+            return "\n".join(logs) if logs else "⚠️ No progress output"
+        except Exception as e:
+            return f"❌ {str(e)[:300]}"
+
+    scratch_train_btn.click(scratch_wrapper, [scratch_model_name, scratch_arch, scratch_layers, scratch_hidden, scratch_heads, scratch_inter, scratch_vocab, scratch_context, scratch_tok_type, scratch_train_tok, dataset_path, scratch_epochs, scratch_batch, scratch_lr], [scratch_logs])
     
     # Data events - Super simple
     load_data_btn.click(load_data, [file_upload, hf_dataset_input, split_slider], [data_preview, data_status, data_code, dataset_path])
@@ -927,7 +946,7 @@ with gr.Blocks(title="LLM Forge - Easy LLM Builder") as app:
             except:
                 rp = 1.1
             
-            for chunk in generate_response(message, {"temperature": t, "top_p": tp, "top_k": tk, "max_tokens": mtok, "repetition_penalty": rp, "model_type": mt}):
+            for chunk in generate_response(message, {"temperature": t, "top_p": tp, "top_k": tk, "max_tokens": mtok, "repetition_penalty": rp, "model_type": mt}, history=clean_hist, base_model_id="Qwen/Qwen2-0.5B-Instruct"):
                 full_response = extract_text(chunk)
                 # Update assistant message
                 if len(history) > 0 and history[-1]["role"] == "assistant":
@@ -1003,9 +1022,9 @@ with gr.Blocks(title="LLM Forge - Easy LLM Builder") as app:
             if not prompt_col:
                 prompt_col = df.columns[0]
             prompts = df[prompt_col].astype(str).tolist()[:20]
-            results = batch_inference(prompts, {"temperature": temp, "max_tokens": max_tokens})
+            results = batch_inference(prompts, {"temperature": temp, "max_tokens": max_tokens, "model_type": "finetuned"}, base_model_id="Qwen/Qwen2-0.5B-Instruct")
             results_df = pd.DataFrame(results)
-            metrics = calculate_metrics([r['full_response'] for r in results])
+            metrics = calculate_metrics([r['full_response'] for r in results], model_type="finetuned", base_model_id="Qwen/Qwen2-0.5B-Instruct")
             metrics_text = f"✅ Tested {len(results)} questions! Perplexity: {metrics['perplexity']} (lower=better) | Speed: {metrics['avg_latency']}"
             return results_df, metrics_text, f"Tested {len(results)} from column '{prompt_col}'"
         except Exception as e:
@@ -1123,10 +1142,11 @@ with gr.Blocks(title="LLM Forge - Easy LLM Builder") as app:
     # Tune
     def tune_wrapper(tune_lr, tune_r, tune_bs, tune_epochs, n_trials):
         search_space = {"tune_lr": tune_lr, "tune_lora_r": tune_r, "tune_batch_size": tune_bs, "tune_epochs": tune_epochs}
+        base_config = {"model_id": "Qwen/Qwen2-0.5B-Instruct", "dataset_path": dataset_path}
         logs, trials_data = [], []
         best_loss, best_params = float('inf'), {}
         logs.append(f"🔍 Finding best settings with {n_trials} tries - This will take a while but finds perfect settings!")
-        for update in run_tuning(search_space, int(n_trials)):
+        for update in run_tuning(search_space, int(n_trials), base_config=base_config, dataset_path=dataset_path):
             trial = update['trial']
             logs.append(update['log'])
             trials_data.append({"Try": trial['trial'], "Loss": trial['loss'], "Val Loss": trial['val_loss'], "Best?": "🔥 BEST!" if trial['is_best'] else ""})
@@ -1143,11 +1163,8 @@ with gr.Blocks(title="LLM Forge - Easy LLM Builder") as app:
     
     tune_btn.click(tune_wrapper, [tune_lr, tune_r, tune_bs, tune_epochs, n_trials], [tune_logs, tune_leaderboard, best_params, tune_status, tune_code])
 
-def is_colab():
-    try: import google.colab; return True
-    except: return False
 
-if __name__ == "__main__":
+def main():
     print("🚀 LLM Forge Studio - ULTRA USER-FRIENDLY FINAL - Bug-Free!")
     print(f"📊 {get_gpu_info()['available']}")
     print(f"🌐 {'Colab - Public link' if is_colab() else 'Local - http://localhost:7860'}")
@@ -1166,3 +1183,7 @@ if __name__ == "__main__":
             print(f"❌ Launch failed: {e2}")
             # Ultimate fallback
             app.launch(share=is_colab(), show_error=True)
+
+
+if __name__ == "__main__":
+    main()

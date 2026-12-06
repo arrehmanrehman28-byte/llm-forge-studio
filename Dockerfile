@@ -7,6 +7,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     git \
     build-essential \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for caching
@@ -14,8 +15,9 @@ COPY requirements.txt pyproject.toml ./
 COPY backend/ ./backend/
 COPY app.py ./
 
-# Install Python dependencies
+# Install Python dependencies (torch CPU installed explicitly - see requirements.txt note)
 RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir gradio==4.44.1 huggingface_hub==0.25.2 fastapi uvicorn pandas plotly
 
@@ -38,4 +40,4 @@ CMD ["sh", "-c", "python backend/server.py & python app.py"]
 # Labels for GitHub
 LABEL org.opencontainers.image.title="LLM Forge Studio"
 LABEL org.opencontainers.image.description="No-Code LLM Factory - From Scratch + Fine-Tuning"
-LABEL org.opencontainers.image.source="https://github.com/yourusername/llm-forge-studio"
+LABEL org.opencontainers.image.source="https://github.com/arrehmanrehman28-byte/llm-forge-studio"
