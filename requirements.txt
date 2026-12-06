@@ -13,7 +13,12 @@ huggingface-hub>=0.25.0
 safetensors>=0.4.0
 
 # AI/ML - For training
-torch --index-url https://download.pytorch.org/whl/cpu
+# NOTE: torch is NOT listed here because a per-line --index-url flag is ignored
+# by pip, and a bare `torch` pulls a huge default CUDA wheel. Install it for
+# your platform BEFORE or AFTER this file:
+#   CPU only:   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   GPU (CUDA): pip install torch --index-url https://download.pytorch.org/whl/cu121
+# Or just run:  make install        (CPU)  /  make install-gpu  (GPU)
 transformers>=4.40.0
 peft>=0.10.0
 trl>=0.8.0

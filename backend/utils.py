@@ -4,9 +4,123 @@ GPU detection, dataset loading, model info - Optimized for GitHub + Colab
 Professional, type-hinted, minimal data loss
 """
 import os
+import re
 import json
 import pandas as pd
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple, Optional, List
+
+
+def safe_name(name: str) -> str:
+    """Turn a model id / path into a safe directory name."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:120]
+
+
+def load_training_texts(file_path: Optional[str] = None, hf_dataset_name: Optional[str] = None) -> Tuple[List[str], str]:
+    """
+    Load raw training texts from CSV/JSONL/JSON/TXT or a HF dataset.
+    Supports: instruction/input/output, prompt/completion, text column, plain lines.
+    Returns (list_of_texts, message).
+    """
+    try:
+        texts: List[str] = []
+        if hf_dataset_name and hf_dataset_name.strip():
+            from datasets import load_dataset
+            ds = load_dataset(hf_dataset_name.strip(), split="train")
+            for row in ds:
+                t = _row_to_text(row)
+                if t:
+                    texts.append(t)
+            if texts:
+                return texts, f"✅ Loaded {len(texts)} examples from HF dataset '{hf_dataset_name}'"
+            return [], f"❌ HF dataset '{hf_dataset_name}' had no usable text"
+
+        if not file_path or not os.path.exists(file_path):
+            return [], f"❌ File not found: {file_path or '(none)'}"
+
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext == ".csv":
+            try:
+                df = pd.read_csv(file_path, encoding="utf-8")
+            except UnicodeDecodeError:
+                df = pd.read_csv(file_path, encoding="latin1")
+            for _, row in df.iterrows():
+                t = _row_to_text(row.to_dict())
+                if t:
+                    texts.append(t)
+        elif ext in (".jsonl", ".json"):
+            records = []
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                if ext == ".jsonl":
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            try:
+                                records.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                continue
+                else:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        records = data
+                    elif isinstance(data, dict):
+                        for v in data.values():
+                            if isinstance(v, list):
+                                records = v
+                                break
+                        else:
+                            records = [data]
+            for rec in records:
+                t = _row_to_text(rec if isinstance(rec, dict) else {})
+                if t:
+                    texts.append(t)
+        elif ext == ".txt":
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                texts = [l.strip() for l in f if l.strip()]
+        else:
+            return [], f"❌ Unsupported format {ext} - Use CSV, JSONL, JSON or TXT"
+
+        if not texts:
+            return [], "❌ No usable text found in dataset"
+        return texts, f"✅ Loaded {len(texts)} training examples from {os.path.basename(file_path)}"
+    except Exception as e:
+        return [], f"❌ Error loading dataset: {str(e)[:300]}"
+
+
+def _row_to_text(row: Dict[str, Any]) -> str:
+    """Convert a dataset row (dict) into a single training text."""
+    if not isinstance(row, dict):
+        return ""
+    # Plain text column
+    if "text" in row and row["text"]:
+        return str(row["text"]).strip()
+    # Instruction tuning: instruction / input / output
+    if row.get("instruction") or row.get("input"):
+        instr = str(row.get("instruction", "")).strip()
+        inp = str(row.get("input", "")).strip()
+        out = str(row.get("output", "")).strip()
+        if not out:
+            return ""
+        parts = []
+        if instr:
+            parts.append(f"### Instruction:\n{instr}")
+        if inp:
+            parts.append(f"### Input:\n{inp}")
+        parts.append(f"### Response:\n{out}")
+        return "\n\n".join(parts)
+    # Prompt / completion
+    if row.get("prompt") or row.get("completion"):
+        p = str(row.get("prompt", "")).strip()
+        c = str(row.get("completion", "")).strip()
+        if p and c:
+            return f"{p}\n{c}"
+        return c or p
+    # Question / answer
+    if row.get("question") and row.get("answer"):
+        return f"### Question:\n{row['question']}\n\n### Answer:\n{row['answer']}"
+    # Fallback: join all non-empty string values
+    vals = [str(v).strip() for v in row.values() if v is not None and str(v).strip()]
+    return " ".join(vals)
+
 
 # Model database with specs - Curated for efficiency
 MODEL_DB: Dict[str, Dict[str, Any]] = {

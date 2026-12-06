@@ -74,22 +74,27 @@ def get_status():
 
 @app.post("/api/generate")
 def api_generate(req: GenerateRequest):
-    try:
-        # For API, return non-streaming quick response
-        from .tester import mock_generate
-    except ImportError:
-        from tester import mock_generate
-    
+    from .tester import generate_response, _have_torch
+    from .tester import mock_generate
+
     config = {
         "temperature": req.temperature,
         "max_tokens": req.max_tokens,
         "top_p": req.top_p,
-        "top_k": req.top_k
+        "top_k": req.top_k,
+        "repetition_penalty": req.repetition_penalty,
     }
-    
-    # Generate
-    response_text = mock_generate(req.prompt, config)
-    
+
+    # Use the real trained model if available, else a labelled demo response
+    if _have_torch():
+        full = "".join(generate_response(req.prompt, config,
+                                         model_path=req.model_path,
+                                         model_type="finetuned",
+                                         base_model_id="Qwen/Qwen2-0.5B-Instruct"))
+        response_text = full
+    else:
+        response_text = mock_generate(req.prompt, config)
+
     return {
         "prompt": req.prompt,
         "response": response_text,
@@ -109,7 +114,7 @@ def api_batch(req: BatchRequest):
 
 @app.post("/api/export")
 def api_export(req: ExportRequest):
-    result = export_model(req.dict())
+    result = export_model(req.model_dump())
     return result
 
 @app.get("/api/models")

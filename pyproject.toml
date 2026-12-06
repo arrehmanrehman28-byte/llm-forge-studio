@@ -51,10 +51,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/yourusername/llm-forge-studio"
-Repository = "https://github.com/yourusername/llm-forge-studio"
-Issues = "https://github.com/yourusername/llm-forge-studio/issues"
-Documentation = "https://github.com/yourusername/llm-forge-studio#readme"
+Homepage = "https://github.com/arrehmanrehman28-byte/llm-forge-studio"
+Repository = "https://github.com/arrehmanrehman28-byte/llm-forge-studio"
+Issues = "https://github.com/arrehmanrehman28-byte/llm-forge-studio/issues"
+Documentation = "https://github.com/arrehmanrehman28-byte/llm-forge-studio#readme"
 
 [project.scripts]
 llm-forge = "app:main"

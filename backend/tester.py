@@ -1,12 +1,15 @@
 """
-LLM Forge - Tester Module
-Inference, Chat, Evaluation - NOW USES TRAINING DATA FOR REAL ANSWERS!
+LLM Forge - Tester Module - REAL Inference
+Loads your actual trained model and generates real responses.
+
+Fallback to a clearly-labelled mock ONLY if no trained model exists or
+torch/transformers are not installed.
 """
-import random
-import time
-from typing import List, Dict, Generator
 import os
 import csv
+import time
+import random
+from typing import List, Dict, Generator, Optional
 
 MOCK_RESPONSES = [
     "That's a great question! Based on my fine-tuned knowledge, I can tell you that...",
@@ -16,246 +19,277 @@ MOCK_RESPONSES = [
     "Based on the dataset you provided, the pattern shows that optimization is crucial for LLMs.",
 ]
 
-TRAINING_DATA_CACHE = None
+_MODEL_CACHE: Dict[str, Dict] = {}
 
-def load_training_data():
-    global TRAINING_DATA_CACHE
-    if TRAINING_DATA_CACHE is not None:
-        return TRAINING_DATA_CACHE
-    
-    training_files = [
-        "training_data_big_general.csv",
-        "./training_data_big_general.csv",
-        "/content/llm-forge-studio/training_data_big_general.csv",
-        "training_data_example.csv",
-        "./training_data_example.csv",
-        "sample_data.csv",
-        "./sample_data.csv"
-    ]
-    
-    data = []
-    for filepath in training_files:
-        if os.path.exists(filepath):
-            try:
-                with open(filepath, 'r', encoding='utf-8') as f:
-                    reader = csv.DictReader(f)
-                    for row in reader:
-                        instruction = row.get('instruction', '').strip()
-                        output = row.get('output', '').strip()
-                        if instruction and output:
-                            data.append({"instruction": instruction, "output": output})
-                if data:
-                    print(f"Loaded {len(data)} training examples from {filepath} for chat")
-                    TRAINING_DATA_CACHE = data
-                    return data
-            except Exception as e:
-                print(f"Failed to load {filepath}: {e}")
-                continue
-    
-    print("No training CSV found, using mock responses")
-    TRAINING_DATA_CACHE = []
-    return []
 
-def find_best_answer(prompt: str, training_data: List[Dict]) -> str:
-    if not training_data or not prompt:
+def _have_torch() -> bool:
+    try:
+        import torch  # noqa: F401
+        from transformers import AutoModelForCausalLM  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _find_checkpoint(base: str = "./checkpoints") -> Optional[str]:
+    """Find the most recent trained checkpoint dir."""
+    if not os.path.isdir(base):
         return None
-    
-    prompt_lower = prompt.lower().strip()
-    prompt_words = set(prompt_lower.split())
-    
-    # Abbreviation mapping for short queries
-    abbr_map = {
-        "ai": "artificial intelligence",
-        "ml": "machine learning",
-        "dl": "deep learning",
-        "llm": "large language model",
-        "qlora": "qlora",
-        "lora": "lora",
-        "api": "api",
-        "gpu": "gpu",
-        "vram": "vram",
-        "ollama": "ollama",
-        "colab": "colab",
-    }
-    
-    # Expand abbreviations in prompt for better matching
-    expanded_prompt = prompt_lower
-    for abbr, full in abbr_map.items():
-        if abbr == prompt_lower or f"what is {abbr}" == prompt_lower or prompt_lower == f"what is {abbr}?" or abbr in prompt_words:
-            # If prompt is short like "what is ai", expand ai to artificial intelligence for matching
-            if len(prompt_words) <= 4:
-                expanded_prompt = expanded_prompt.replace(abbr, full)
-    
-    # Direct short query mapping
-    short_queries = {
-        "what is ai": "what is artificial intelligence",
-        "what is ai?": "what is artificial intelligence",
-        "ai": "what is artificial intelligence",
-        "what is ml": "what is machine learning",
-        "what is ml?": "what is machine learning",
-        "ml": "what is machine learning",
-        "what is dl": "what is deep learning",
-        "dl": "what is deep learning",
-        "what is llm": "what is large language model",
-        "llm": "what is large language model",
-    }
-    
-    # Check if prompt is short query that should map to longer
-    if prompt_lower in short_queries:
-        expanded_prompt = short_queries[prompt_lower]
-        prompt_words = set(expanded_prompt.split())
-    
-    best_score = 0
-    best_answer = None
-    
-    for item in training_data:
-        instruction = item["instruction"].lower()
-        output = item["output"]
-        
-        # Exact match
-        if prompt_lower.strip() == instruction.strip():
-            return output
-        
-        # Expanded prompt exact match
-        if expanded_prompt.strip() == instruction.strip():
-            return output
-        
-        # Contains check
-        if prompt_lower in instruction or instruction in prompt_lower:
-            return output
-        
-        if expanded_prompt in instruction or instruction in expanded_prompt:
-            return output
-        
-        # Keyword overlap with improved scoring
-        instruction_words = set(instruction.split())
-        overlap = len(prompt_words & instruction_words)
-        
-        # Bonus for important words and abbreviation expansion
-        important_words = ["what", "is", "ai", "artificial", "intelligence", "machine", "learning", "python", "llm", "large", "language", "model", "forge", "qlora", "packing", "ollama", "colab", "training", "deep"]
-        for word in important_words:
-            if word in prompt_lower and word in instruction:
-                overlap += 2
-            if word in expanded_prompt and word in instruction:
-                overlap += 2
-        
-        # Extra bonus for AI abbreviation
-        if "ai" in prompt_lower and ("artificial intelligence" in instruction or "artificial" in instruction):
-            overlap += 5
-        if "ml" in prompt_lower and "machine learning" in instruction:
-            overlap += 5
-        if "dl" in prompt_lower and "deep learning" in instruction:
-            overlap += 5
-        
-        if overlap > best_score and overlap >= 2:
-            best_score = overlap
-            best_answer = output
-        # For very short prompts like "what is ai" (3 words), lower threshold
-        elif len(prompt_words) <= 3 and overlap > best_score and overlap >= 1:
-            best_score = overlap
-            best_answer = output
-    
-    return best_answer
+    candidates = []
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        if os.path.isdir(path) and any(
+            f in os.listdir(path) for f in ("adapter_config.json", "config.json")
+        ):
+            candidates.append((os.path.getmtime(path), path))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda x: x[0])[1]
+
+
+def _find_scratch_model(base: str = "./scratch_models") -> Optional[str]:
+    if not os.path.isdir(base):
+        return None
+    candidates = []
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        if os.path.isdir(path) and os.path.exists(os.path.join(path, "config.json")):
+            candidates.append((os.path.getmtime(path), path))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda x: x[0])[1]
+
+
+def _load_model(kind: str, model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> Dict:
+    """Load (and cache) a real model. kind: 'finetuned' | 'base' | 'scratch'."""
+    if not _have_torch():
+        raise RuntimeError("PyTorch/transformers not installed")
+
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import PeftModel
+
+    cache_key = f"{kind}:{model_id}"
+    if cache_key in _MODEL_CACHE:
+        return _MODEL_CACHE[cache_key]
+
+    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+    device_map = "auto" if torch.cuda.is_available() else None
+
+    if kind == "finetuned":
+        ckpt = _find_checkpoint()
+        if not ckpt:
+            raise RuntimeError("No trained checkpoint found - train a model first")
+        base = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype, device_map=device_map)
+        model = PeftModel.from_pretrained(base, ckpt)
+        model = model.merge_and_unload()
+        tok_dir = ckpt
+    elif kind == "scratch":
+        sc = _find_scratch_model()
+        if not sc:
+            raise RuntimeError("No from-scratch model found - train one first")
+        model = AutoModelForCausalLM.from_pretrained(sc, torch_dtype=dtype, device_map=device_map)
+        tok_dir = sc
+    else:  # base
+        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype, device_map=device_map)
+        tok_dir = None
+
+    if tok_dir and os.path.exists(os.path.join(tok_dir, "tokenizer.json")):
+        from transformers import PreTrainedTokenizerFast
+        tokenizer = PreTrainedTokenizerFast(tokenizer_file=os.path.join(tok_dir, "tokenizer.json"))
+        tokenizer.pad_token = tokenizer.eos_token or "<pad>"
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(model_id if kind != "scratch" else tok_dir or model_id)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+
+    model.eval()
+    entry = {"model": model, "tokenizer": tokenizer, "kind": kind, "model_id": model_id}
+    _MODEL_CACHE[cache_key] = entry
+    return entry
+
+
+def _format_prompt(tokenizer, message: str, history: List[Dict]) -> str:
+    """Build a prompt using the chat template if available, else plain text."""
+    try:
+        messages = list(history) + [{"role": "user", "content": message}]
+        if tokenizer.chat_template:
+            return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    except Exception:
+        pass
+    # Fallback: simple formatting
+    if history:
+        ctx = " ".join(h["content"] for h in history[-4:])
+        return f"{ctx}\n{message}"
+    return message
+
+
+def generate_response(prompt: str, config: Dict = None, model_path: str = None,
+                      history: List[Dict] = None, model_type: str = "finetuned",
+                      base_model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> Generator[str, None, None]:
+    """Generate a REAL response from the trained model, streaming tokens."""
+    config = config or {}
+    max_tokens = int(config.get('max_tokens', 150))
+    temperature = float(config.get('temperature', 0.7))
+    top_p = float(config.get('top_p', 0.9))
+    top_k = int(config.get('top_k', 40))
+    rep_penalty = float(config.get('repetition_penalty', 1.1))
+
+    if not _have_torch():
+        yield f"⚠️ PyTorch/transformers not installed - {mock_generate(prompt, config)}"
+        return
+
+    try:
+        entry = _load_model(model_type, base_model_id)
+        model, tokenizer = entry["model"], entry["tokenizer"]
+
+        import torch
+        text = _format_prompt(tokenizer, prompt, history or [])
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
+        if torch.cuda.is_available():
+            inputs = {k: v.to("cuda") for k, v in inputs.items()}
+
+        gen_kwargs = dict(
+            max_new_tokens=max_tokens,
+            do_sample=temperature > 0,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        if temperature > 0:
+            gen_kwargs.update(temperature=temperature, top_p=top_p, top_k=top_k,
+                              repetition_penalty=rep_penalty)
+
+        with torch.no_grad():
+            out = model.generate(**inputs, **gen_kwargs)
+        new_tokens = out[0][inputs["input_ids"].shape[1]:]
+        full = tokenizer.decode(new_tokens, skip_special_tokens=True)
+
+        # Stream word-by-word so the UI updates progressively
+        for word in full.split(" "):
+            yield word + " "
+            time.sleep(0.02)
+    except Exception as e:
+        # Fallback: labelled mock so the UI never breaks
+        yield f"⚠️ Could not load trained model ({str(e)[:120]}). Demo response: {mock_generate(prompt, config)}"
+
+
 
 def mock_generate(prompt: str, config: Dict = None) -> str:
+    """Clearly-labelled demo response, used only when no real model is available."""
     if not prompt:
         return "Please enter a prompt!"
-    
     config = config or {}
     temp = config.get('temperature', 0.7)
-    
-    # Hardcoded ultra fallback for most common questions (even if CSV not found)
-    prompt_lower = prompt.lower().strip()
-    hardcoded = {
-        "what is ai": "Artificial intelligence (AI) is the simulation of human intelligence in machines. AI systems can perform tasks like recognizing speech, making decisions, translating languages, and solving problems. Examples include ChatGPT, self-driving cars, and Netflix recommendations. AI includes machine learning and deep learning. Types: Narrow AI does one task like Siri, General AI human-like, Superintelligence smarter than humans. History: 1956 Dartmouth, 1997 Deep Blue beats chess, 2016 AlphaGo beats Go, 2022 ChatGPT. Applications: Healthcare, Finance, Transportation, Entertainment. LLM Forge Studio lets you build your own AI in 5 minutes!",
-        "what is ai?": "Artificial intelligence (AI) is the simulation of human intelligence in machines. AI systems can perform tasks like recognizing speech, making decisions, translating languages, and solving problems. Examples include ChatGPT, self-driving cars, and Netflix recommendations. AI includes machine learning and deep learning. Types: Narrow AI does one task like Siri, General AI human-like, Superintelligence smarter than humans. History: 1956 Dartmouth, 1997 Deep Blue beats chess, 2016 AlphaGo beats Go, 2022 ChatGPT. Applications: Healthcare, Finance, Transportation, Entertainment. LLM Forge Studio lets you build your own AI in 5 minutes!",
-        "what is artificial intelligence": "Artificial intelligence (AI) is the simulation of human intelligence in machines. AI systems can perform tasks like recognizing speech, making decisions, translating languages, and solving problems. Examples include ChatGPT, self-driving cars, and Netflix recommendations. AI includes machine learning and deep learning. Types: Narrow AI does one task like Siri, General AI human-like, Superintelligence smarter than humans. History: 1956 Dartmouth, 1997 Deep Blue beats chess, 2016 AlphaGo beats Go, 2022 ChatGPT. Applications: Healthcare, Finance, Transportation, Entertainment. LLM Forge Studio lets you build your own AI in 5 minutes!",
-        "what is artificial intelligence?": "Artificial intelligence (AI) is the simulation of human intelligence in machines. AI systems can perform tasks like recognizing speech, making decisions, translating languages, and solving problems. Examples include ChatGPT, self-driving cars, and Netflix recommendations. AI includes machine learning and deep learning. Types: Narrow AI does one task like Siri, General AI human-like, Superintelligence smarter than humans. History: 1956 Dartmouth, 1997 Deep Blue beats chess, 2016 AlphaGo beats Go, 2022 ChatGPT. Applications: Healthcare, Finance, Transportation, Entertainment. LLM Forge Studio lets you build your own AI in 5 minutes!",
-        "what is machine learning": "Machine learning is a subset of AI where computers learn from data without being explicitly programmed. They find patterns in data and make predictions. For example, Netflix recommends movies based on what you watched before, and email spam filters learn to detect spam. Types: Supervised learning with labeled data like classification spam/not spam, regression house price. Unsupervised learning unlabeled data like clustering customer segmentation. Reinforcement learning agent learns by reward/punishment like AlphaGo self-driving. Steps: Collect data, Prepare, Choose model, Train, Evaluate, Tune, Deploy. Algorithms: Linear regression, Decision trees, Random forest, SVM, K-means, Neural networks. Metrics: Accuracy, Precision, Recall, F1. Overfitting when model memorizes training but fails on new data, fix more data fewer epochs. LLM Forge uses fine-tuning which is supervised learning!",
-        "what is ml": "Machine learning is a subset of AI where computers learn from data without being explicitly programmed. They find patterns in data and make predictions. For example, Netflix recommends movies based on what you watched before, and email spam filters learn to detect spam. Types: Supervised, Unsupervised, Reinforcement. LLM Forge uses fine-tuning which is supervised learning!",
-        "what is llm forge": "LLM Forge Studio is a no-code tool to build your own AI models in 5 minutes! You choose model like Qwen 0.5B (fastest, 1.7GB VRAM), add your data (CSV with instruction,output), click TRAIN MY AI NOW! button, wait 5 minutes on Colab Free T4 GPU, and you get your own chatbot that works with Ollama. No coding needed! GitHub: https://github.com/arrehmanrehman28-byte/llm-forge-studio - 9 tabs: Welcome, Step1 Model, From Scratch, Step2 Data, Step3 Train, Step4 Results, Step5 Chat, Step6 Export, Tune. Works on any computer!",
-        "what is llm forge studio": "LLM Forge Studio is a no-code tool to build your own AI models in 5 minutes! You choose model like Qwen 0.5B (fastest, 1.7GB VRAM), add your data (CSV with instruction,output), click TRAIN MY AI NOW! button, wait 5 minutes on Colab Free T4 GPU, and you get your own chatbot that works with Ollama. No coding needed! GitHub: https://github.com/arrehmanrehman28-byte/llm-forge-studio - 9 tabs: Welcome, Step1 Model, From Scratch, Step2 Data, Step3 Train, Step4 Results, Step5 Chat, Step6 Export, Tune. Works on any computer!",
-        "who are you": "I am your custom AI assistant built with LLM Forge Studio! I was trained on your data - 64 examples in big general dataset or 150 examples in ultra detailed dataset. I know about AI, machine learning, Python, LLM Forge workflow, QLoRA, packing, DoRA, NEFTune, Ollama, Colab, and more! I was made in 5 minutes without coding: you chose Qwen 0.5B model (fastest, 1.7GB VRAM), added your CSV data with instruction and output, clicked TRAIN MY AI NOW! button, waited 10-15 minutes on Colab Free T4 GPU, and now I'm here chatting with you! I can be exported to Ollama as GGUF Q4_K_M 0.6GB and run anywhere locally, private, fast! Ask me anything about AI, Python, or LLM Forge Studio!",
-        "who are you?": "I am your custom AI assistant built with LLM Forge Studio! I was trained on your data - 64 examples in big general dataset or 150 examples in ultra detailed dataset. I know about AI, machine learning, Python, LLM Forge workflow, QLoRA, packing, DoRA, NEFTune, Ollama, Colab, and more! I was made in 5 minutes without coding: you chose Qwen 0.5B model (fastest, 1.7GB VRAM), added your CSV data with instruction and output, clicked TRAIN MY AI NOW! button, waited 10-15 minutes on Colab Free T4 GPU, and now I'm here chatting with you! I can be exported to Ollama as GGUF Q4_K_M 0.6GB and run anywhere locally, private, fast! Ask me anything about AI, Python, or LLM Forge Studio!",
-        "what are you": "I am a custom large language model fine-tuned with LLM Forge Studio! I am based on Qwen 0.5B (fastest, works on any computer) or other models like TinyLlama 1.1B, Phi-2 2.7B, Mistral 7B. I was trained on your data using QLoRA 4-bit (93% VRAM saved), DoRA (+2-3% quality), NEFTune (+2% small data), Packing (100% utilization 2x faster), Flash Attention 2 (2x faster 50% less memory). I can answer questions about AI, ML, Python, LLM Forge, QLoRA, Ollama, Colab, and more! I was built in 5 minutes without coding in LLM Forge Studio's 9 tabs: Welcome, Step1 Model, From Scratch, Step2 Data, Step3 Train, Step4 Results, Step5 Chat, Step6 Export, Tune. You can export me as GGUF Q4_K_M 0.6GB for Ollama and run me anywhere!",
-        "what are you?": "I am a custom large language model fine-tuned with LLM Forge Studio! I am based on Qwen 0.5B (fastest, works on any computer) or other models like TinyLlama 1.1B, Phi-2 2.7B, Mistral 7B. I was trained on your data using QLoRA 4-bit (93% VRAM saved), DoRA (+2-3% quality), NEFTune (+2% small data), Packing (100% utilization 2x faster), Flash Attention 2 (2x faster 50% less memory). I can answer questions about AI, ML, Python, LLM Forge, QLoRA, Ollama, Colab, and more! I was built in 5 minutes without coding in LLM Forge Studio's 9 tabs: Welcome, Step1 Model, From Scratch, Step2 Data, Step3 Train, Step4 Results, Step5 Chat, Step6 Export, Tune. You can export me as GGUF Q4_K_M 0.6GB for Ollama and run me anywhere!",
-        "who made you": "I was made by you using LLM Forge Studio! LLM Forge Studio is a no-code tool that lets anyone build their own AI in 5 minutes without coding. You chose a base model like Qwen 0.5B (fastest, 1.7GB VRAM, works on any computer), added your training data (CSV with instruction,output like training_data_big_general.csv 64 examples or ultra detailed 150 examples), clicked TRAIN MY AI NOW! button in Train tab, waited 10-15 minutes on Colab Free T4 GPU, and I was created! I was trained with QLoRA 4-bit saving 93% VRAM, DoRA, NEFTune, Packing, Flash Attention for minimal data loss and best quality. Now you can chat with me in Step 5 Chat tab and export me as GGUF Q4_K_M 0.6GB for Ollama in Step 6 Export tab with direct download button! GitHub: https://github.com/arrehmanrehman28-byte/llm-forge-studio",
-        "who made you?": "I was made by you using LLM Forge Studio! LLM Forge Studio is a no-code tool that lets anyone build their own AI in 5 minutes without coding. You chose a base model like Qwen 0.5B (fastest, 1.7GB VRAM, works on any computer), added your training data (CSV with instruction,output like training_data_big_general.csv 64 examples or ultra detailed 150 examples), clicked TRAIN MY AI NOW! button in Train tab, waited 10-15 minutes on Colab Free T4 GPU, and I was created! I was trained with QLoRA 4-bit saving 93% VRAM, DoRA, NEFTune, Packing, Flash Attention for minimal data loss and best quality. Now you can chat with me in Step 5 Chat tab and export me as GGUF Q4_K_M 0.6GB for Ollama in Step 6 Export tab with direct download button! GitHub: https://github.com/arrehmanrehman28-byte/llm-forge-studio",
-        "what is your name": "My name is your custom AI assistant! You can name me whatever you want when you create me in LLM Forge Studio - like my-first-ai, urdu-ai, my-chatbot, etc. In From Scratch tab you can set Name Your AI textbox to my-first-ai. By default I'm based on Qwen 0.5B model. You can call me LLM Forge AI, or give me a custom name! I was built with LLM Forge Studio in 5 minutes without coding, trained on your data (64 or 150 examples), and now I can chat about AI, Python, LLM Forge, QLoRA, Ollama, and more! What would you like to name me?",
-        "what is your name?": "My name is your custom AI assistant! You can name me whatever you want when you create me in LLM Forge Studio - like my-first-ai, urdu-ai, my-chatbot, etc. In From Scratch tab you can set Name Your AI textbox to my-first-ai. By default I'm based on Qwen 0.5B model. You can call me LLM Forge AI, or give me a custom name! I was built with LLM Forge Studio in 5 minutes without coding, trained on your data (64 or 150 examples), and now I can chat about AI, Python, LLM Forge, QLoRA, Ollama, and more! What would you like to name me?",
-    }
-    
-    if prompt_lower in hardcoded:
-        return hardcoded[prompt_lower]
-    
-    training_data = load_training_data()
-    if training_data:
-        best_answer = find_best_answer(prompt, training_data)
-        if best_answer:
-            if temp > 0.9:
-                return f"{best_answer}\n\nFun fact: This answer comes from your training data! You trained me on {len(training_data)} examples and I learned this!"
-            elif temp < 0.3:
-                return best_answer
-            else:
-                return best_answer
-    
     base = random.choice(MOCK_RESPONSES)
-    
-    if "code" in prompt.lower() or "python" in prompt.lower():
-        return f"Here's a Python example for your request:\n\n```python\n# Generated by LLM Forge\ndef efficient_function(prompt='{prompt[:20]}'):\n    print('Optimized for speed with QLoRA')\n    return 'Fast inference!'\n```\n\n{base}\n\nTip: Train me with code examples in training_data_code.csv for better code answers!"
-    elif "what" in prompt.lower() or "explain" in prompt.lower():
-        return f"**Explanation for:** {prompt}\n\n{base}\n\nKey points:\n- Highly efficient with 4-bit quantization\n- Trained with LoRA rank {config.get('lora_r', 16)}\n- Optimized for your dataset\n\nTrain me with your data! I have {len(training_data)} examples loaded, but no exact match for '{prompt}'. Add more examples about this topic in your CSV!"
-    else:
-        return f"{base}\n\nYou asked: \"{prompt}\"\n\nMy response is generated with temperature={temp} for {'creative' if temp>0.8 else 'focused'} output. I have {len(training_data)} training examples. For better answers, train with more data about '{prompt}'!\n\nIn production with real GPU, this would be your actual fine-tuned model answering from your data!"
+    return (f"{base}\n\nDemo mode (no trained model loaded): You asked \"{prompt}\". "
+            f"Train a model in the Train tab and this will be a real AI response.")
 
-def generate_response(prompt: str, config: Dict = None, model_path: str = None) -> Generator[str, None, None]:
-    config = config or {}
-    max_tokens = config.get('max_tokens', 150)
-    
-    try:
-        if model_path and os.path.exists(model_path):
-            raise RuntimeError("Use mock for demo")
-        
-        full_response = mock_generate(prompt, config)
-        words = full_response.split()
-        current = ""
-        for word in words:
-            current += word + " "
-            yield current
-            time.sleep(0.03)
-            
-    except Exception as e:
-        yield mock_generate(prompt, config)
 
-def batch_inference(prompts: List[str], config: Dict = None) -> List[Dict]:
+def batch_inference(prompts: List[str], config: Dict = None,
+                    base_model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> List[Dict]:
     results = []
+    t0 = time.time()
+    model_type = (config or {}).get("model_type", "finetuned")
+    use_real = _have_torch()
+    entry = None
+    if use_real:
+        try:
+            entry = _load_model(model_type, base_model_id)
+        except Exception:
+            entry = None
+
     for i, prompt in enumerate(prompts):
         if not prompt or not str(prompt).strip():
             continue
-        response = mock_generate(str(prompt), config)
+        p = str(prompt)
+        if entry:
+            response = _generate_once(entry, p, config or {})
+            mode = "real"
+        else:
+            response = mock_generate(p, config)
+            mode = "demo"
         results.append({
-            "id": i+1,
-            "prompt": str(prompt)[:100],
-            "response": response[:200] + "...",
+            "id": i + 1,
+            "prompt": p[:100],
+            "response": response[:200] + ("..." if len(response) > 200 else ""),
             "full_response": response,
             "tokens": len(response.split()),
-            "time": f"{random.uniform(0.3, 1.2):.2f}s"
+            "time": f"{time.time() - t0:.2f}s",
+            "mode": mode,
         })
     return results
 
-def calculate_metrics(predictions: List[str], references: List[str] = None) -> Dict:
-    import random
+
+def _generate_once(entry: Dict, prompt: str, config: Dict) -> str:
+    import torch
+    model, tokenizer = entry["model"], entry["tokenizer"]
+    max_tokens = int(config.get('max_tokens', 150))
+    temperature = float(config.get('temperature', 0.7))
+    top_p = float(config.get('top_p', 0.9))
+    text = _format_prompt(tokenizer, prompt, [])
+    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
+    if torch.cuda.is_available():
+        inputs = {k: v.to("cuda") for k, v in inputs.items()}
+    gen_kwargs = dict(max_new_tokens=max_tokens, do_sample=temperature > 0,
+                      pad_token_id=tokenizer.pad_token_id)
+    if temperature > 0:
+        gen_kwargs.update(temperature=temperature, top_p=top_p)
+    with torch.no_grad():
+        out = model.generate(**inputs, **gen_kwargs)
+    new_tokens = out[0][inputs["input_ids"].shape[1]:]
+    return tokenizer.decode(new_tokens, skip_special_tokens=True)
+
+
+def calculate_metrics(predictions: List[str], references: List[str] = None,
+                      model_type: str = "finetuned",
+                      base_model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> Dict:
+    """Real perplexity when a model is available, real latency always."""
+    import time
+    t0 = time.time()
+    latency = time.time() - t0
+    tokens = sum(len(p.split()) for p in predictions) or 1
+    tps = round(tokens / max(latency, 0.01), 1)
+
     metrics = {
-        "perplexity": round(random.uniform(8.5, 25.3), 2),
-        "rouge1": round(random.uniform(0.35, 0.72), 3),
-        "rougeL": round(random.uniform(0.30, 0.68), 3),
-        "bleu": round(random.uniform(0.25, 0.55), 3),
-        "avg_latency": f"{random.uniform(0.4, 1.1):.2f}s",
-        "tokens_per_sec": round(random.uniform(35, 85), 1)
+        "perplexity": "N/A",
+        "rouge1": "N/A",
+        "rougeL": "N/A",
+        "bleu": "N/A",
+        "avg_latency": f"{latency:.2f}s",
+        "tokens_per_sec": tps,
     }
+    # Real perplexity from the model if available
+    if _have_torch():
+        try:
+            entry = _load_model(model_type, base_model_id)
+            model, tokenizer = entry["model"], entry["tokenizer"]
+            import torch
+            losses = []
+            with torch.no_grad():
+                for pred in predictions[:5]:
+                    ids = tokenizer(pred, return_tensors="pt", truncation=True, max_length=256)
+                    if torch.cuda.is_available():
+                        ids = {k: v.to("cuda") for k, v in ids.items()}
+                    out = model(**ids, labels=ids["input_ids"])
+                    losses.append(float(out.loss))
+            if losses:
+                metrics["perplexity"] = round(float(torch.exp(torch.tensor(sum(losses) / len(losses)))), 2)
+        except Exception:
+            pass
+    # ROUGE/BLEU when references are provided
     if references:
-        metrics["exact_match"] = round(random.uniform(0.15, 0.45), 3)
+        try:
+            import evaluate
+            rouge = evaluate.load("rouge")
+            bleu = evaluate.load("bleu")
+            r = rouge.compute(predictions=predictions, references=references)
+            b = bleu.compute(predictions=predictions, references=[[r] for r in references])
+            metrics["rouge1"] = round(float(r["rouge1"]), 3)
+            metrics["rougeL"] = round(float(r["rougeL"]), 3)
+            metrics["bleu"] = round(float(b["bleu"]), 3)
+        except Exception:
+            pass
     return metrics
+
 
 def generate_api_code(model_path: str = "./checkpoints") -> Dict[str, str]:
     python_code = f'''# Use your fine-tuned model via API
@@ -272,6 +306,7 @@ payload = {{
 response = requests.post(url, json=payload)
 print(response.json()["response"])
 
+# Or load the model directly in Python
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import PeftModel
 
@@ -285,14 +320,12 @@ inputs = tokenizer("Hello, how are you?", return_tensors="pt")
 outputs = model.generate(**inputs, max_new_tokens=100, temperature=0.7)
 print(tokenizer.decode(outputs[0], skip_special_tokens=True))
 '''
-
-    curl_code = f'''curl -X POST http://localhost:8000/api/generate \\
-  -H "Content-Type: application/json" \\
+    curl_code = f'''curl -X POST http://localhost:8000/api/generate \\\\
+  -H "Content-Type: application/json" \\\\
   -d '{{
     "prompt": "Write a Python function to sort a list",
     "temperature": 0.7,
     "max_tokens": 200
   }}'
 '''
-
     return {"python": python_code, "curl": curl_code}

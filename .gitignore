@@ -80,3 +80,6 @@ temp/
 *.tmp
 *.temp
 !colab.ipynb
+
+# llama.cpp (GGUF conversion)
+llama.cpp/
