@@ -42,7 +42,7 @@ This installs the lightweight UI/API runtime. It does **not** install PyTorch or
 
 ## Windows portable executable
 
-A native Windows x64 build is created by the [Windows build workflow](.github/workflows/windows-exe.yml) when relevant files change. Download the `LLMForgeStudio-windows-x64` artifact from that Actions run, extract the ZIP, and run `LLMForgeStudio.exe` from inside the extracted folder. The app opens the local UI at `http://127.0.0.1:7860`; keep the console window open while using it. The build is unsigned, so Windows may show a SmartScreen publisher warning.
+A native Windows x64 build is created by the [Windows build workflow](.github/workflows/windows-exe.yml) when relevant files change. Branch builds are available as the `LLMForgeStudio-windows-x64` Actions artifact (retained for 30 days). A version tag such as `v1.0.0` also publishes the ZIP to [GitHub Releases](https://github.com/arrehmanrehman28-byte/llm-forge-studio/releases). Extract the ZIP and run `LLMForgeStudio.exe` from inside the extracted folder. The app opens the local UI at `http://127.0.0.1:7860`; keep the console window open while using it. The build is unsigned, so Windows may show a SmartScreen publisher warning.
 
 To build locally on Windows with Python 3.11:
 
