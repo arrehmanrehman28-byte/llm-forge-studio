@@ -63,7 +63,7 @@ train:  ## Run a real one-epoch LoRA smoke run (downloads the selected model)
 	PY
 
 test:  ## Run compilation and lightweight UI/API smoke tests
-	python -m py_compile app.py backend/*.py tests/*.py
+	python -m py_compile app.py backend/*.py examples/*.py tests/*.py
 	python -m pytest -q
 
 export:  ## Export SafeTensors from the latest completed checkpoint
@@ -100,14 +100,14 @@ colab:  ## Print the Colab notebook link
 	@echo "Open colab.ipynb in Google Colab and run its setup and launch cells."
 
 lint:  ## Run syntax and whitespace checks
-	python -m py_compile app.py backend/*.py tests/*.py
+	python -m py_compile app.py backend/*.py examples/*.py tests/*.py
 	git diff --check
 
 format:  ## Format the Python sources
 	black app.py backend/ tests/
 
 check:  ## Run static compilation, tests, dependency check, and diff check
-	python -m py_compile app.py backend/*.py tests/*.py
+	python -m py_compile app.py backend/*.py examples/*.py tests/*.py
 	python -m pytest -q
 	python -m pip check
 	git diff --check

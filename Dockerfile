@@ -40,5 +40,5 @@ CMD ["sh", "-c", "python backend/server.py & python app.py"]
 
 # Labels for GitHub
 LABEL org.opencontainers.image.title="LLM Forge Studio"
-LABEL org.opencontainers.image.description="No-Code LLM Factory - From Scratch + Fine-Tuning"
+LABEL org.opencontainers.image.description="Local-first Gradio workbench for data preparation, fine-tuning, evaluation, and model export"
 LABEL org.opencontainers.image.source="https://github.com/arrehmanrehman28-byte/llm-forge-studio"

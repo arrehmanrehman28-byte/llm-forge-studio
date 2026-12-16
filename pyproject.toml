@@ -5,13 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-forge-studio"
 version = "1.0.0"
-description = "Local-first Gradio workbench for fine-tuning and small from-scratch language models"
+description = "Local-first Gradio workbench for data prep, fine-tuning, evaluation, and exporting open-weight language models"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
-authors = [
-    {name = "LLM Forge Studio", email = "hello@llm-forge.dev"}
-]
+authors = [{name = "arrehmanrehman28-byte"}]
 keywords = ["llm", "ai", "machine-learning", "no-code", "fine-tuning", "qlora", "transformers", "gradio", "fastapi"]
 classifiers = [
     "Development Status :: 4 - Beta",

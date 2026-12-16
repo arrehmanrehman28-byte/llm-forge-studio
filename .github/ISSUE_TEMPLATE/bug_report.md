@@ -1,37 +1,33 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: '[BUG] '
+about: Report a reproducible problem
 labels: bug
 assignees: ''
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+## Summary
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+What happened, and what did you expect instead?
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## Steps to reproduce
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+1. Go to …
+2. Choose …
+3. Run …
+4. Observe …
 
-**Environment:**
- - OS: [e.g. Ubuntu 22.04]
- - Python Version: [e.g. 3.11]
- - Gradio Version: [e.g. 4.44.1]
- - GPU: [e.g. RTX 4090, CPU]
+## Environment
 
-**Logs**
-```
-Paste logs here
-```
+- OS and version:
+- Python version:
+- LLM Forge Studio commit or version:
+- Training runtime (if relevant):
+- GPU (if relevant):
 
-**Additional context**
-Add any other context about the problem here.
+## Logs or screenshots
+
+Include the smallest relevant excerpt. **Remove credentials and private data** before posting. For sensitive vulnerabilities, follow [SECURITY.md](https://github.com/arrehmanrehman28-byte/llm-forge-studio/blob/main/SECURITY.md) instead of opening a public issue.
+
+## Additional context
+
+Add any details that may help reproduce the problem.

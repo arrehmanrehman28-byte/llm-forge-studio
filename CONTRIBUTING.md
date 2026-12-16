@@ -1,117 +1,70 @@
-# Contributing to LLM Forge Studio
+# Contributing
 
-Thank you for your interest in contributing! 🎉
+Thanks for considering a contribution to LLM Forge Studio. Bug reports, documentation fixes, tests, and focused feature changes are welcome.
 
-## 🚀 Quick Start for Contributors
+## Set up a development environment
 
-1. **Fork** the repo
-2. **Clone** your fork:
+1. Fork the repository on GitHub, then clone your fork:
+
    ```bash
-   git clone https://github.com/arrehmanrehman28-byte/llm-forge-studio.git
+   git clone https://github.com/<your-account>/llm-forge-studio.git
    cd llm-forge-studio
+   git remote add upstream https://github.com/arrehmanrehman28-byte/llm-forge-studio.git
    ```
-3. **Create branch**:
+
+2. Use Python 3.10 or 3.11 and install the app plus development tools:
+
    ```bash
-   git checkout -b feature/amazing-feature
-   ```
-4. **Install the app and development dependencies**:
-   ```bash
+   python -m venv .venv
+   source .venv/bin/activate          # Windows: .venv\Scripts\activate
    python -m pip install -e ".[dev]"
    ```
-   For real training, install a platform-appropriate PyTorch build and then `requirements-training.txt` (see the README).
-5. **Make changes & test**:
+
+   For real model training, install a platform-appropriate PyTorch build and then `requirements-training.txt`. See the [README](README.md) for CPU, CUDA, and Colab notes. The lightweight test suite does not download model weights or run real training.
+
+3. Create a focused branch, make your changes, and run the checks:
+
    ```bash
+   git switch -c fix/short-description
    make check
-   python app.py  # Test UI on http://localhost:7860
-   python backend/server.py  # Test API on http://localhost:8000/docs
    ```
-6. **Commit & Push**:
+
+   If you change the UI or API, start the relevant service and check it manually. Run these in separate terminals if you need both services at once:
+
    ```bash
-   git add .
-   git commit -m "feat: add amazing feature"
-   git push origin feature/amazing-feature
+   python app.py                 # Terminal 1: http://localhost:7860
    ```
-7. **Open PR** on GitHub!
 
-## 📋 Development Guidelines
+   ```bash
+   python backend/server.py      # Terminal 2: http://localhost:8000/docs
+   ```
 
-### Code Style
-- Use `black` for formatting: `black app.py backend/`
-- Follow PEP8
-- Add docstrings for functions
-- Keep functions small and focused
+4. Open a pull request with a concise summary, the reason for the change, and the checks you ran. Include screenshots for visible UI changes when practical.
 
-### Commit Messages
-We use conventional commits:
-- `feat:` New feature
-- `fix:` Bug fix
-- `docs:` Documentation
-- `style:` Formatting
-- `refactor:` Code refactor
-- `test:` Tests
-- `chore:` Maintenance
+## Project conventions
 
-Example: `feat: add Llama3 from-scratch architecture`
+- Keep changes focused and preserve clear error messages when optional runtimes or hardware are unavailable.
+- Do not present demo placeholders, estimates, or training loss as proof of model quality.
+- Add or update regression tests for behavior changes; keep heavyweight model downloads and training out of lightweight tests.
+- Run `black app.py backend/ tests/` if formatting Python files. Follow the repository's existing conventions where practical.
+- Use clear commit messages (for example, `fix: handle empty validation split` or `docs: clarify local setup`).
+- Do not commit credentials, private datasets, downloaded weights, checkpoints, or generated exports.
 
-### Project Structure
-```
-llm-forge/
-├── app.py              # Main Gradio UI
-├── backend/
-│   ├── server.py       # FastAPI backend
-│   ├── trainer.py      # QLoRA trainer
-│   ├── scratch.py      # From-scratch trainer
-│   ├── tuner.py        # Optuna tuning
-│   ├── tester.py       # Inference & chat
-│   ├── exporter.py     # GGUF, ONNX, Ollama
-│   └── utils.py        # GPU, dataset loader
-├── examples/           # Example scripts
-├── docs/               # Documentation
-├── .github/            # GitHub templates & CI
-├── requirements.txt
-└── README.md
+## Repository layout
+
+```text
+app.py                    Gradio interface and workflow callbacks
+backend/                  training, evaluation, inference, export, and API modules
+docs/                     user documentation
+examples/                 backend examples and historical dataset samples
+tests/                    lightweight regression tests
+.github/                  CI workflow and issue templates
 ```
 
-## 🎯 Good First Issues
+## Licensing and third-party content
 
-Look for issues labeled `good first issue`:
-- Add new model to dropdown
-- Improve UI tooltips
-- Add new export format
-- Write example notebooks
-- Improve docs
+First-party project code is released under the [MIT License](LICENSE). When contributing code, you agree that your contribution may be distributed under that license. For third-party code, model weights, datasets, tokenizers, or other assets, retain attribution and document the applicable terms and access conditions. The project's MIT License does not override third-party licenses or grant rights to redistribute those materials.
 
-## 🧪 Testing
+## Report a problem
 
-```bash
-# Test imports
-python -m py_compile app.py backend/*.py
-
-# Test FastAPI
-curl http://localhost:8000/
-
-# Test Gradio
-python app.py
-# Open http://localhost:7860
-```
-
-## 💡 Feature Ideas
-
-- [ ] Add Llama3, Mistral, Phi-3 from-scratch templates
-- [ ] Support for vision models (LLaVA)
-- [ ] Multi-GPU training
-- [ ] Integration with Weights & Biases
-- [ ] One-click deploy to HuggingFace Spaces
-- [ ] Mobile app for testing models
-
-## License and third-party content
-
-The project's first-party code is distributed under the MIT License in [`LICENSE`](LICENSE). When adding third-party code, model weights, datasets, or other assets, retain attribution and document their applicable licenses and access conditions; the repository's MIT license does not override those terms.
-
-## 📞 Questions?
-
-- Open an issue
-- Start a discussion
-- Tag @maintainer
-
-Thank you for contributing! 🙏
+Please use the [GitHub issue tracker](https://github.com/arrehmanrehman28-byte/llm-forge-studio/issues) for bugs and feature requests. Do not post secrets, private data, or non-public vulnerability details in a public issue; see [SECURITY.md](SECURITY.md) for security reports.
