@@ -42,6 +42,6 @@ def test_dataset_quick_start_button_is_wired_to_setup_callback():
     ]
 
     assert len(starter_dependencies) == 1
-    assert len(starter_dependencies[0]["inputs"]) == 3
+    assert len(starter_dependencies[0]["inputs"]) == 4
     assert len(starter_dependencies[0]["outputs"]) == 25
     assert len(starter_buttons) == 1

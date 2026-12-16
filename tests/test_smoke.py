@@ -113,12 +113,13 @@ def test_local_launch_does_not_create_a_public_link_without_opt_in(monkeypatch):
     monkeypatch.setattr(ui, "get_gpu_info", lambda: {"available": "CPU runtime"})
     monkeypatch.setattr(ui.app, "launch", lambda **kwargs: launches.append(kwargs))
     monkeypatch.delenv("GRADIO_SHARE", raising=False)
+    monkeypatch.delenv("GRADIO_SERVER_NAME", raising=False)
 
     ui.main()
 
     assert len(launches) == 1
     assert launches[0]["share"] is False
-    assert launches[0]["server_name"] == "0.0.0.0"
+    assert launches[0]["server_name"] == "127.0.0.1"
 
 
 def test_colab_launch_requires_an_explicit_public_link_opt_in(monkeypatch):
@@ -398,6 +399,7 @@ def test_training_flow_maps_ui_configuration_and_streams_metrics(monkeypatch, tm
     assert captured["config"]["early_stopping"] is True
     assert captured["config"]["early_stopping_patience"] == 3
     assert captured["config"]["deduplicate"] is True
+    assert captured["config"]["local_only"] is True
     assert len(outputs[-1]) == 9
     assert outputs[-1][2].startswith("Completed")
     assert outputs[-1][8] == checkpoint
@@ -410,14 +412,14 @@ def test_dataset_upload_takes_precedence_over_hub_textbox(monkeypatch):
 
     calls = []
 
-    def fake_load(file_path, dataset_id, split):
-        calls.append((file_path, dataset_id, split))
+    def fake_load(file_path, dataset_id, split, local_only=True):
+        calls.append((file_path, dataset_id, split, local_only))
         return pd.DataFrame({"text": ["example"]}), "Preview ready"
 
     monkeypatch.setattr(ui, "load_dataset_auto", fake_load)
     preview, status, code, quality, source = ui.load_data("sample_data.csv", "org/ignored-dataset", 0.2)
 
-    assert calls == [("sample_data.csv", None, 0.2)]
+    assert calls == [("sample_data.csv", None, 0.2, True)]
     assert not preview.empty
     assert "Preview ready" in status
     assert "Dataset quality snapshot" in quality
@@ -450,7 +452,7 @@ def test_gguf_q4_conversion_runs_quantizer_instead_of_labeling_f16_as_q4(monkeyp
     (llama_cpp / "convert_hf_to_gguf.py").write_text("", encoding="utf-8")
     quantizer = llama_cpp / "llama-quantize"
     quantizer.write_text("", encoding="utf-8")
-    monkeypatch.setattr(exporter, "_ensure_llama_cpp", lambda: str(llama_cpp))
+    monkeypatch.setattr(exporter, "_ensure_llama_cpp", lambda **_kwargs: str(llama_cpp))
     calls = []
 
     def fake_run(command, **_kwargs):

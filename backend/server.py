@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
 # Keep imports valid both for ``python -m backend.server`` and the documented
 # ``python backend/server.py`` command.
 try:
@@ -37,12 +39,16 @@ app = FastAPI(
     version="1.0.0",
 )
 
+_ui_port = os.environ.get("GRADIO_SERVER_PORT", "7860")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[
+        f"http://localhost:{_ui_port}",
+        f"http://127.0.0.1:{_ui_port}",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -54,12 +60,14 @@ class GenerateRequest(BaseModel):
     top_k: int = 40
     repetition_penalty: float = 1.1
     model_path: Optional[str] = "./checkpoints"
+    local_only: bool = True
 
 
 class BatchRequest(BaseModel):
     prompts: List[str]
     temperature: float = 0.7
     max_tokens: int = 100
+    local_only: bool = True
 
 
 class ExportRequest(BaseModel):
@@ -67,6 +75,7 @@ class ExportRequest(BaseModel):
     push_to_hub: bool = False
     hub_model_id: str = "username/my-model"
     ollama_gguf: str = "model-gguf_q4.gguf"
+    local_only: bool = True
 
 
 @app.get("/")
@@ -104,6 +113,7 @@ def api_generate(req: GenerateRequest):
         "top_p": req.top_p,
         "top_k": req.top_k,
         "repetition_penalty": req.repetition_penalty,
+        "local_only": req.local_only,
     }
 
     # Generate from a local checkpoint when the ML runtime is installed. The
@@ -140,7 +150,11 @@ def api_generate(req: GenerateRequest):
 def api_batch(req: BatchRequest):
     results = batch_inference(
         req.prompts,
-        {"temperature": req.temperature, "max_tokens": req.max_tokens},
+        {
+            "temperature": req.temperature,
+            "max_tokens": req.max_tokens,
+            "local_only": req.local_only,
+        },
     )
     return {"results": results, "count": len(results)}
 
@@ -160,7 +174,7 @@ def list_models():
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.environ.get("LLM_FORGE_API_HOST", "0.0.0.0")
+    host = os.environ.get("LLM_FORGE_API_HOST", "127.0.0.1")
     port = int(os.environ.get("LLM_FORGE_API_PORT", "8000"))
     print(f"🚀 Starting LLM Forge FastAPI on {host}:{port}")
     uvicorn.run(app, host=host, port=port)

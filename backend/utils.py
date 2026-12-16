@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
 
 def safe_name(name: str) -> str:
     """Turn a model id / path into a safe directory name."""
@@ -60,11 +62,13 @@ def load_training_texts(
     hf_dataset_name: Optional[str] = None,
     deduplicate: bool = False,
     max_examples: Optional[int] = None,
+    local_only: bool = True,
 ) -> Tuple[List[str], str]:
     """
     Load raw training texts from CSV/JSONL/JSON/TXT or a HF dataset.
     Supports instruction/input/output, prompt/completion, text columns, and plain lines.
     When set, max_examples limits how many usable source rows are read.
+    Local-only mode is the safe default; pass local_only=False explicitly to use a Hub dataset.
     Returns (list_of_texts, message).
     """
     try:
@@ -75,6 +79,8 @@ def load_training_texts(
 
         texts: List[str] = []
         if hf_dataset_name and hf_dataset_name.strip():
+            if local_only:
+                return [], "❌ Local-only mode requires a local dataset file; Hugging Face dataset access is disabled."
             from datasets import load_dataset
 
             dataset_options = {"streaming": True} if max_examples is not None else {}
@@ -343,11 +349,18 @@ def get_model_info(model_id: str) -> Dict[str, str]:
         "context": "Unknown", "fast": False
     })
 
-def load_dataset_auto(file_path: Optional[str] = None, hf_dataset_name: Optional[str] = None, split_ratio: float = 0.2) -> Tuple[Optional[Any], str]:
-    """Load a bounded preview; prefer JSONL over JSON for very large files."""
+def load_dataset_auto(
+    file_path: Optional[str] = None,
+    hf_dataset_name: Optional[str] = None,
+    split_ratio: float = 0.2,
+    local_only: bool = True,
+) -> Tuple[Optional[Any], str]:
+    """Load a bounded preview; Hub access requires local_only=False explicitly."""
     limit = DATASET_PREVIEW_LIMIT
     try:
         if hf_dataset_name and hf_dataset_name.strip():
+            if local_only:
+                return None, "❌ Local-only mode is on; upload a local dataset file instead of using a Hub dataset."
             try:
                 from itertools import islice
 
@@ -361,7 +374,7 @@ def load_dataset_auto(file_path: Optional[str] = None, hf_dataset_name: Optional
                 return None, f"❌ Failed to stream Hub preview: {str(e)[:200]}"
         else:
             if not file_path or not os.path.exists(file_path):
-                return None, "⚠️ No dataset file - Upload file or enter HF dataset name. Try sample_data.csv!"
+                return None, "⚠️ No dataset file - Upload a local file, or disable local-only mode before using a Hub dataset."
 
             ext = os.path.splitext(file_path)[1].lower()
             if ext == ".csv":
@@ -426,16 +439,17 @@ def load_dataset_auto(file_path: Optional[str] = None, hf_dataset_name: Optional
     except Exception as e:
         return None, f"❌ Error loading dataset: {str(e)[:300]} - Try sample_data.csv"
 
-def generate_maker_code(model_id: str, task: str) -> str:
-    return f"""# Load the selected causal language model with Transformers.
-# Check the model card for licensing, supported tasks, authentication, and hardware needs.
+def generate_maker_code(model_id: str, task: str, local_only: bool = True) -> str:
+    return f"""# Load a local or cached causal language model with Transformers.
+# Check the model card for licensing, supported tasks, and hardware needs.
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 model_id = {model_id!r}
 task = {task!r}  # The studio currently trains causal language models.
+local_files_only = {bool(local_only)!r}
 
-tokenizer = AutoTokenizer.from_pretrained(model_id)
-model = AutoModelForCausalLM.from_pretrained(model_id)
+tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=local_files_only)
+model = AutoModelForCausalLM.from_pretrained(model_id, local_files_only=local_files_only)
 
 print(f"Loaded {{model_id}} for {{task}}")
 print(f"Parameters: {{sum(parameter.numel() for parameter in model.parameters()):,}}")

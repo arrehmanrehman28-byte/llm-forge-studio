@@ -37,24 +37,29 @@ def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str, texts=N
     from transformers import AutoModelForCausalLM, AutoTokenizer, DataCollatorForLanguageModeling, Trainer
 
     model_id = base_config.get("model_id", "Qwen/Qwen2-0.5B-Instruct")
+    local_only = bool(base_config.get("local_only", True))
     if texts is None:
         deduplicate = bool(base_config.get("deduplicate", False))
-        if dataset_path and os.path.isfile(dataset_path):
+        if local_only and (not dataset_path or not os.path.isfile(str(dataset_path))):
+            raise ValueError("Local-only mode needs a local dataset file for tuning.")
+        if dataset_path and os.path.isfile(str(dataset_path)):
             texts, _ = load_training_texts(
-                file_path=dataset_path,
+                file_path=str(dataset_path),
                 deduplicate=deduplicate,
                 max_examples=256,
+                local_only=local_only,
             )
         else:
             texts, _ = load_training_texts(
                 hf_dataset_name=dataset_path,
                 deduplicate=deduplicate,
                 max_examples=256,
+                local_only=local_only,
             )
     if not texts:
         raise RuntimeError("The tuning dataset did not contain usable text.")
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=local_only)
     if tokenizer.pad_token is None:
         if tokenizer.eos_token is None:
             tokenizer.add_special_tokens({"pad_token": "<|pad|>"})
@@ -83,6 +88,7 @@ def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str, texts=N
         model_id,
         torch_dtype=dtype,
         device_map="auto" if has_cuda else None,
+        local_files_only=local_only,
     )
     if len(tokenizer) > model.get_input_embeddings().num_embeddings:
         model.resize_token_embeddings(len(tokenizer))
@@ -148,18 +154,24 @@ def run_tuning_real(search_space: Dict, n_trials: int, base_config: Dict = None,
         yield from _simulate_tuning(search_space, n_trials)
         return
 
+    local_only = bool(base_config.get("local_only", True))
+    if local_only and not os.path.isfile(str(dataset_path)):
+        raise ValueError("Local-only mode needs a local dataset file for tuning.")
+
     deduplicate = bool(base_config.get("deduplicate", False))
-    if os.path.isfile(dataset_path):
+    if os.path.isfile(str(dataset_path)):
         texts, data_message = load_training_texts(
-            file_path=dataset_path,
+            file_path=str(dataset_path),
             deduplicate=deduplicate,
             max_examples=256,
+            local_only=local_only,
         )
     else:
         texts, data_message = load_training_texts(
             hf_dataset_name=dataset_path,
             deduplicate=deduplicate,
             max_examples=256,
+            local_only=local_only,
         )
     if not texts:
         raise RuntimeError(data_message or "The tuning dataset did not contain usable text.")

@@ -142,6 +142,9 @@ class _Pump:
         batch_size = int(config.get("batch_size", 4))
         lr = float(config.get("lr", 3e-4))
         deduplicate = bool(config.get("deduplicate", False))
+        local_only = bool(config.get("local_only", True))
+        if local_only and (not dataset_path or not os.path.isfile(str(dataset_path))):
+            raise ValueError("Local-only mode needs a local dataset file for from-scratch training.")
 
         # --- Phase 1: real tokenizer ---
         if config.get("train_tokenizer", True):
@@ -178,7 +181,7 @@ class _Pump:
                 tokenizer.pad_token = "<|endoftext|>"
             vocab_size = tokenizer.vocab_size
         else:
-            tokenizer = AutoTokenizer.from_pretrained("gpt2")
+            tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=local_only)
             vocab_size = tokenizer.vocab_size
 
         texts = self._read_texts(dataset_path, deduplicate=deduplicate)

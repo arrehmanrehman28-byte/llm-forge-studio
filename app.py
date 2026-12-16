@@ -3,6 +3,10 @@ import os
 import json
 from html import escape
 
+# Keep framework telemetry off; data/model access remains separately controlled below.
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+
 import pandas as pd
 
 import gradio as gr
@@ -177,7 +181,7 @@ MODELS = [
     "Gemma 2B",
     "Llama 3.2 1B — gated access may apply",
     "Mistral 7B — larger GPU recommended",
-    "Custom Hugging Face model ID",
+    "Custom model ID or local folder",
 ]
 MODEL_MAP = {
     "Qwen2 0.5B Instruct — compact default": "Qwen/Qwen2-0.5B-Instruct",
@@ -187,7 +191,7 @@ MODEL_MAP = {
     "Gemma 2B": "google/gemma-2b",
     "Llama 3.2 1B — gated access may apply": "meta-llama/Llama-3.2-1B",
     "Mistral 7B — larger GPU recommended": "mistralai/Mistral-7B-v0.1",
-    "Custom Hugging Face model ID": "custom",
+    "Custom model ID or local folder": "custom",
 }
 def clean_id(choice): return MODEL_MAP.get(choice, choice)
 
@@ -274,7 +278,7 @@ def gpu_html():
 def model_html(choice, custom_id, task):
     model_id = model_id_from_choice(choice, custom_id)
     if not model_id:
-        return "<div class='card warning'>Enter a Hugging Face model ID to continue.</div>"
+        return "<div class='card warning'>Enter a model ID or local model folder to continue.</div>"
     info = get_model_info(model_id)
     params = escape(str(info.get("params", "Custom model; check the model card")))
     size = escape(str(info.get("size", "Not listed")))
@@ -282,7 +286,12 @@ def model_html(choice, custom_id, task):
     context = escape(str(info.get("context", "Not listed")))
     task_label = escape(str(task or "Causal language modeling"))
     model_label = escape(model_id)
-    recommendation = "<span class='model-tag'>Catalog model</span>" if model_id in MODEL_DB else "<span class='model-tag'>Custom Hugging Face ID</span>"
+    if os.path.isdir(model_id):
+        recommendation = "<span class='model-tag'>Local model directory</span>"
+    elif model_id in MODEL_DB:
+        recommendation = "<span class='model-tag'>Catalog model</span>"
+    else:
+        recommendation = "<span class='model-tag'>Model ID or local path</span>"
     return f"""
     <div class='card model-card'>
         <div style='display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;'>
@@ -341,13 +350,21 @@ def dataset_quality_html(dataframe, split_ratio):
     """
 
 
-def load_data(file, hf_name, split):
+def load_data(file, hf_name, split, local_only=True):
+    if local_only and file is None and str(hf_name or "").strip():
+        message = "Strict local-only mode is on. Upload a local dataset file or turn local-only mode off to access the Hub."
+        return None, message, "", dataset_quality_html(None, split), None
     if file is None and not str(hf_name or "").strip():
-        return None, "Add a local dataset file or enter a Hugging Face dataset ID.", "", dataset_quality_html(None, split), None
+        message = (
+            "Upload a local dataset file."
+            if local_only
+            else "Add a local dataset file or enter a Hugging Face dataset ID."
+        )
+        return None, message, "", dataset_quality_html(None, split), None
 
     file_path = str(getattr(file, "name", file)) if file else None
     dataset_id = (str(hf_name or "").strip() or None) if file_path is None else None
-    preview, message = load_dataset_auto(file_path, dataset_id, split)
+    preview, message = load_dataset_auto(file_path, dataset_id, split, local_only=bool(local_only))
     if preview is None:
         return None, f"Could not load dataset: {message}", "", dataset_quality_html(None, split), None
 
@@ -418,16 +435,21 @@ def training_flow(
     early_stopping=False,
     early_stopping_patience=2,
     deduplicate_data=False,
+    local_only=True,
 ):
     """Run the selected real fine-tuning mode and stream observed run metrics."""
     model_id = model_id_from_choice(model_choice, custom_id)
     if not model_id:
-        message = "Select a catalog model or enter a Hugging Face model ID before starting."
+        message = "Select a catalog model or enter a model ID/local model folder before starting."
         yield message, None, "Configuration required", gpu_html(), "", "<div class='card'>No run started.</div>", "", "", gr.update()
         return
     if not dataset_source:
-        message = "Load a local dataset or a Hugging Face dataset before starting training."
+        message = "Load a local dataset before starting, or disable local-only mode to use a Hub dataset."
         yield message, None, "Dataset required", gpu_html(), "", "<div class='card'>No run started.</div>", "", "", gr.update()
+        return
+    if local_only and not os.path.isfile(str(dataset_source)):
+        message = "Strict local-only mode needs a local dataset file. Upload or select a local CSV, JSONL, JSON, or TXT file."
+        yield message, None, "Local dataset required", gpu_html(), "", "<div class='warning'>No run started; remote datasets are disabled.</div>", "", "", gr.update()
         return
 
     method = str(training_method or "LoRA adapters")
@@ -461,6 +483,7 @@ def training_flow(
             "early_stopping": bool(early_stopping),
             "early_stopping_patience": max(1, int(early_stopping_patience)),
             "deduplicate": bool(deduplicate_data),
+            "local_only": bool(local_only),
             "dataset_path": dataset_source,
         }
     except (TypeError, ValueError) as exc:
@@ -485,6 +508,7 @@ def training_flow(
         <div><span>Method</span><b>{escape(method_label)}</b></div>
         <div><span>Base model</span><b>{escape(model_id)}</b></div>
         <div><span>Dataset</span><b>{escape(dataset_label)}</b></div>
+        <div><span>Access mode</span><b>{'Local-only' if local_only else 'Online access allowed'}</b></div>
         <div><span>Epochs · batch</span><b>{int(epochs)} · {int(batch_size)}</b></div>
         <div><span>Sequence length</span><b>{int(max_seq_len)} tokens</b></div>
         <div><span>Validation split</span><b>{validation_split:.0%}</b></div>
@@ -498,6 +522,7 @@ def training_flow(
     logs = [
         f"Starting {method_label} run for {model_id}.",
         f"Dataset source: {dataset_label}",
+        f"Access mode: {'strict local-only' if local_only else 'Hub access allowed'}.",
         f"Epochs: {int(epochs)} | Batch size: {int(batch_size)} | Learning rate: {lr_value:g}",
     ]
     train_points = []
@@ -663,6 +688,7 @@ with gr.Blocks(
     title="LLM Forge Studio | Model Lab",
     theme=gr.themes.Soft(primary_hue="blue", secondary_hue="teal", neutral_hue="slate"),
     css=CSS,
+    analytics_enabled=False,
 ) as app:
     dataset_path = gr.State(None)
     trained_checkpoint_path = gr.State(None)
@@ -685,6 +711,12 @@ with gr.Blocks(
     with gr.Row(equal_height=True):
         with gr.Column(scale=5):
             gpu_status = gr.HTML(gpu_html())
+        with gr.Column(scale=3, min_width=230):
+            local_only_mode = gr.Checkbox(
+                value=True,
+                label="Strict local-only mode",
+                info="Checked: blocks Hub datasets, model downloads/uploads, and automatic tool clones. Prompts/data are processed on the app host; Colab itself runs remotely.",
+            )
         with gr.Column(scale=1, min_width=110):
             refresh_gpu = gr.Button("Refresh compute", size="sm")
 
@@ -722,7 +754,7 @@ with gr.Blocks(
                     gr.HTML("""
                     <div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:10px 0 8px;'>
                       <div class='workflow-step-card'><div class='workflow-step-number'>01</div><div><strong>Choose a model</strong><span>Check its license, access, architecture, and hardware needs.</span></div></div>
-                      <div class='workflow-step-card'><div class='workflow-step-number'>02</div><div><strong>Prepare your data</strong><span>Preview supported files or a Hub dataset before training.</span></div></div>
+                      <div class='workflow-step-card'><div class='workflow-step-number'>02</div><div><strong>Prepare your data</strong><span>Preview local files; Hub datasets require online mode.</span></div></div>
                       <div class='workflow-step-card'><div class='workflow-step-number'>03</div><div><strong>Run &amp; review</strong><span>Track Trainer metrics and keep an eye on the run log.</span></div></div>
                       <div class='workflow-step-card'><div class='workflow-step-number'>04</div><div><strong>Evaluate &amp; export</strong><span>Test held-out prompts before packaging a checkpoint.</span></div></div>
                     </div>
@@ -744,9 +776,9 @@ with gr.Blocks(
             with gr.Row():
                 with gr.Column(scale=2):
                     gr.Markdown("### Select a model to adapt")
-                    gr.Markdown("Choose a supported Hugging Face causal language model or enter a custom repository ID. Gated repositories may require Hugging Face authentication; verify the model license before use.")
+                    gr.Markdown("Choose a supported causal language model or enter a model ID/local folder. In strict local-only mode, model weights must already exist in that folder or this machine's Hugging Face cache; the app will not download them. Turn local-only off only if you explicitly want Hub access.")
                     model_dropdown = gr.Dropdown(choices=MODELS, value=MODELS[0], label="Base model")
-                    custom_model_id = gr.Textbox(label="Custom Hugging Face model ID (used for the custom option)", placeholder="organization/model-name")
+                    custom_model_id = gr.Textbox(label="Custom model ID or local model folder (used for the custom option)", placeholder="./models/my-model or organization/model-name")
                     task_dropdown = gr.State("Causal language modeling")
                     model_info = gr.HTML(model_html(MODELS[0], "", "Causal language modeling"))
                     with gr.Accordion("Python configuration", open=False):
@@ -822,12 +854,16 @@ with gr.Blocks(
         # Dataset ingest and preview
         with gr.Tab("Dataset", id="dataset"):
             gr.Markdown("### Load and inspect training data")
-            gr.Markdown("The loader reads CSV, JSONL, JSON, TXT files or a Hugging Face dataset. Keep an untouched copy of your source data and review samples for privacy, quality, and licensing before training. The selected source is shared by fine-tuning and the from-scratch workflow.")
+            gr.Markdown("Strict local-only mode is enabled by default: use CSV, JSONL, JSON, or TXT files from this machine. Turning the mode off explicitly enables the optional Hugging Face dataset field. Keep an untouched copy of your source data and review samples for privacy, quality, and licensing before training. The selected source is shared by fine-tuning and the from-scratch workflow.")
             with gr.Row():
                 with gr.Column(scale=1):
                     file_upload = gr.File(label="Local dataset", file_types=[".csv", ".jsonl", ".json", ".txt"])
-                    gr.Markdown("**Or load a dataset from the Hub**")
-                    hf_dataset_input = gr.Textbox(label="Hugging Face dataset ID", placeholder="organization/dataset-name")
+                    gr.Markdown("**Optional online source** (turn strict local-only mode off to enable)")
+                    hf_dataset_input = gr.Textbox(
+                        label="Hugging Face dataset ID",
+                        placeholder="organization/dataset-name",
+                        interactive=False,
+                    )
                     split_slider = gr.Slider(0.0, 0.5, value=0.1, step=0.05, label="Validation split", info="Held-out examples used for evaluation; set to 0 to disable.")
                     deduplicate_data = gr.Checkbox(value=False, label="Remove duplicate examples before training", info="Drops case/whitespace-normalized duplicates in fine-tuning, tuning, and scratch runs.")
                     with gr.Row():
@@ -950,7 +986,7 @@ with gr.Blocks(
         # Interactive testing and batch inference
         with gr.Tab("Playground", id="playground"):
             gr.Markdown("### Test a base model or trained checkpoint")
-            gr.Markdown("Select a base, fine-tuned, or from-scratch model and test it with prompts. Fine-tuned inference uses the selected checkpoint or the latest saved local checkpoint; if the ML runtime or weights are unavailable, the response is explicitly labelled as a demo placeholder.")
+            gr.Markdown("Select a base, fine-tuned, or from-scratch model and test it with prompts. Inference runs on the machine hosting this app; prompts are not sent to a hosted model service by this workflow. Strict local-only mode uses local/cached weights and reports a cache miss instead of silently downloading or substituting a fake answer. If you run this app on Colab or expose a public link, the host is remote and people with access to that host may see submitted data.")
             with gr.Row():
                 with gr.Column(scale=2):
                     chatbot = gr.Chatbot(label="Conversation", height=420, type="messages", value=[])
@@ -984,7 +1020,7 @@ with gr.Blocks(
         # Package a trained checkpoint
         with gr.Tab("Export", id="export"):
             gr.Markdown("### Package a trained checkpoint")
-            gr.Markdown("Export is available after a real model checkpoint has been saved. GGUF conversion uses llama.cpp; Hugging Face Hub uploads require a configured HF_TOKEN and repository permissions.")
+            gr.Markdown("Export is available after a real model checkpoint has been saved. In strict local-only mode, model loads stay local, Hub publishing is disabled, and GGUF conversion requires a llama.cpp checkout that is already installed. Turn local-only mode off explicitly to allow Hub publishing or an automatic tool clone.")
             with gr.Row():
                 with gr.Column(scale=1):
                     export_formats = gr.CheckboxGroup(
@@ -1005,7 +1041,12 @@ with gr.Blocks(
                         value="gguf_q4",
                         label="GGUF output type",
                     )
-                    push_hub = gr.Checkbox(value=False, label="Upload exported model to Hugging Face Hub")
+                    push_hub = gr.Checkbox(
+                        value=False,
+                        label="Upload exported model to Hugging Face Hub",
+                        interactive=False,
+                        info="Unavailable while strict local-only mode is enabled.",
+                    )
                     hub_id = gr.Textbox(label="Hub repository ID", placeholder="username/model-name", visible=False)
                     export_btn = gr.Button("Export checkpoint", variant="primary", size="lg")
                     gr.HTML("""
@@ -1085,7 +1126,7 @@ with gr.Blocks(
         data_status,
     ]
 
-    def apply_starter_training(model_choice, custom_id, dataset_source):
+    def apply_starter_training(model_choice, custom_id, dataset_source, local_only=True):
         """Fill a conservative beginner preset without starting a model download or run."""
         if not dataset_source:
             message = "Load a dataset above first. No training settings were changed."
@@ -1093,20 +1134,24 @@ with gr.Blocks(
 
         config = starter_training_config(model_choice, custom_id)
         if config is None:
-            message = "Enter a custom Hugging Face model ID in the Base model tab, or choose a catalog model."
+            message = "Enter a model ID or local model folder in the Base model tab, or choose a catalog model."
             return tuple(gr.update() for _ in starter_setup_outputs[:-1]) + (message,)
 
         model_id = escape(config["model_id"])
+        if local_only:
+            access_note = "Strict local-only mode is on; the model must already be in a local folder or cache."
+        else:
+            access_note = "Model weights may download when you start the run."
         status = (
             f"Starter settings are ready for {config['model_id']}. Review the run summary and model "
-            "requirements, then click Start training when you are ready."
+            "requirements, then click Start training when you are ready. " + access_note
         )
         summary = f"""
         <div class='card-green'>
           <div style='font-weight:750;color:#c8fff4;'>Beginner setup applied · no run started</div>
           <div style='margin-top:8px;'>Base model: <b>{model_id}</b></div>
           <div style='margin-top:5px;'>LoRA · 1 epoch · batch size 1 · 512-token limit · gradient checkpointing on</div>
-          <div style='margin-top:8px;color:#91a1b8;font-size:12px;'>Review model access, licensing, data rights, and available compute before starting. Model weights may need to download.</div>
+          <div style='margin-top:8px;color:#91a1b8;font-size:12px;'>Review model access, licensing, data rights, and available compute before starting. {escape(access_note)}</div>
         </div>
         """
         return (
@@ -1144,7 +1189,7 @@ with gr.Blocks(
     scratch_open_dataset_btn.click(select_tab("dataset"), None, workflow_tabs, queue=False)
     dataset_to_training_btn.click(
         apply_starter_training,
-        [model_dropdown, custom_model_id, dataset_path],
+        [model_dropdown, custom_model_id, dataset_path, local_only_mode],
         starter_setup_outputs,
     )
     dataset_advanced_btn.click(select_tab("training"), None, workflow_tabs, queue=False)
@@ -1153,19 +1198,76 @@ with gr.Blocks(
     training_to_playground_btn.click(select_tab("playground"), None, workflow_tabs, queue=False)
 
     # === EVENTS - Simple and robust ===
-    def on_model_change(choice, custom_id, task):
+    def on_model_change(choice, custom_id, task, local_only=True):
         try:
             model_id = model_id_from_choice(choice, custom_id)
             html = model_html(choice, custom_id, task)
-            code = generate_maker_code(model_id, task) if model_id else "# Enter a Hugging Face model ID to generate a loading example."
-            return html, code
+            code = (
+                generate_maker_code(model_id, task, local_only=bool(local_only))
+                if model_id else "# Enter a model ID or local model folder to generate a loading example."
+            )
+            api_examples = generate_api_code(
+                base_model_id=model_id or "Qwen/Qwen2-0.5B-Instruct",
+                local_only=bool(local_only),
+            )
+            return html, code, api_examples["python"], api_examples["curl"]
         except Exception as exc:
             message = escape(str(exc)[:200])
-            return f"<div class='card'>Could not load model metadata: {message}</div>", f"# {message}"
+            api_examples = generate_api_code(local_only=bool(local_only))
+            return (
+                f"<div class='card'>Could not load model metadata: {message}</div>",
+                f"# {message}",
+                api_examples["python"],
+                api_examples["curl"],
+            )
 
-    model_dropdown.change(on_model_change, [model_dropdown, custom_model_id, task_dropdown], [model_info, maker_code])
-    custom_model_id.change(on_model_change, [model_dropdown, custom_model_id, task_dropdown], [model_info, maker_code])
-    generate_maker_code_btn.click(on_model_change, [model_dropdown, custom_model_id, task_dropdown], [model_info, maker_code])
+    model_change_inputs = [model_dropdown, custom_model_id, task_dropdown, local_only_mode]
+    model_change_outputs = [model_info, maker_code, api_code, api_curl]
+    model_dropdown.change(on_model_change, model_change_inputs, model_change_outputs)
+    custom_model_id.change(on_model_change, model_change_inputs, model_change_outputs)
+    generate_maker_code_btn.click(on_model_change, model_change_inputs, model_change_outputs)
+
+    def update_local_only_controls(local_only, active_dataset, validation_split):
+        online_enabled = not bool(local_only)
+        clear_remote_dataset = bool(
+            local_only and active_dataset and not os.path.isfile(str(active_dataset))
+        )
+        if clear_remote_dataset:
+            dataset_status_update = gr.update(
+                value="The previously selected Hub dataset was cleared. Upload a local dataset file to continue."
+            )
+            dataset_preview_update = None
+            dataset_code_update = ""
+            quality_update = dataset_quality_html(None, validation_split)
+        else:
+            dataset_status_update = gr.update()
+            dataset_preview_update = gr.update()
+            dataset_code_update = gr.update()
+            quality_update = gr.update()
+        return (
+            gr.update(
+                value="",
+                interactive=online_enabled,
+                placeholder="organization/dataset-name" if online_enabled else "Disabled while local-only mode is on",
+            ),
+            gr.update(value=False, interactive=online_enabled),
+            gr.update(visible=False, value=""),
+            None if clear_remote_dataset else gr.update(),
+            dataset_status_update,
+            dataset_preview_update,
+            dataset_code_update,
+            quality_update,
+        )
+
+    local_only_mode.change(
+        update_local_only_controls,
+        [local_only_mode, dataset_path, split_slider],
+        [
+            hf_dataset_input, push_hub, hub_id, dataset_path,
+            data_status, data_preview, data_code, data_quality_report,
+        ],
+        queue=False,
+    )
 
     def on_scratch_change(arch):
         arch_id = str(arch or "").split(" - ")[0]
@@ -1226,6 +1328,7 @@ with gr.Blocks(
             "lr": safe_float(args[13]),
             "dataset_path": args[10],
             "deduplicate": bool(args[14]) if len(args) > 14 else False,
+            "local_only": bool(args[15]) if len(args) > 15 else True,
         }
         logs = []
         points = []
@@ -1282,12 +1385,12 @@ with gr.Blocks(
         scratch_wrapper,
         [scratch_model_name, scratch_arch, scratch_layers, scratch_hidden, scratch_heads,
          scratch_inter, scratch_vocab, scratch_context, scratch_tok_type, scratch_train_tok,
-         dataset_path, scratch_epochs, scratch_batch, scratch_lr, deduplicate_data],
+         dataset_path, scratch_epochs, scratch_batch, scratch_lr, deduplicate_data, local_only_mode],
         [scratch_logs, scratch_status, scratch_plot, scratch_code],
     )
 
     # Data events - Super simple
-    load_data_btn.click(load_data, [file_upload, hf_dataset_input, split_slider], [data_preview, data_status, data_code, data_quality_report, dataset_path])
+    load_data_btn.click(load_data, [file_upload, hf_dataset_input, split_slider, local_only_mode], [data_preview, data_status, data_code, data_quality_report, dataset_path])
     sample_data_btn.click(load_sample_data, [], [data_preview, data_status, data_code, data_quality_report, dataset_path])
     
     # Training event: choices map directly into the backend's actual configuration.
@@ -1298,7 +1401,7 @@ with gr.Blocks(
             epochs, batch_size, grad_accum, lr, training_method,
             lora_r, lora_alpha, lora_dropout, use_dora, use_neftune, use_packing,
             use_rs_lora, use_flash, use_grad_checkpoint, precision, optimizer, max_seq_len,
-            use_early_stopping, early_stop_patience, deduplicate_data,
+            use_early_stopping, early_stop_patience, deduplicate_data, local_only_mode,
         ],
         [
             train_logs, train_plot, train_status, gpu_stats, run_config_card,
@@ -1309,7 +1412,7 @@ with gr.Blocks(
     refresh_results_btn.click(load_results, [], [results_display, results_plot, results_json, history_json])
     
     # Test events - ULTRA SIMPLE - COMPATIBLE WITH ALL GRADIO VERSIONS (3,4,5,6) - FIX TEXT DISPLAY BUG
-    def chat_wrapper(message, history, temp, top_p, top_k, max_tokens, rep_penalty, model_type, model_choice=MODELS[0], custom_id="", checkpoint_path=None):
+    def chat_wrapper(message, history, temp, top_p, top_k, max_tokens, rep_penalty, model_type, model_choice=MODELS[0], custom_id="", checkpoint_path=None, local_only=True):
         """Stream a response from the selected base, fine-tuned, or scratch model."""
         def extract_text(content):
             if isinstance(content, str):
@@ -1333,7 +1436,7 @@ with gr.Blocks(
             yield history, ""
             return
         if not model_id:
-            yield history + [{"role": "assistant", "content": "Enter a valid Hugging Face model ID in the Base model tab first."}], ""
+            yield history + [{"role": "assistant", "content": "Enter a valid model ID or local model folder in the Base model tab first."}], ""
             return
 
         clean_history = []
@@ -1379,6 +1482,7 @@ with gr.Blocks(
             "top_k": as_int(top_k, 40),
             "max_tokens": as_int(max_tokens, 150),
             "repetition_penalty": as_float(rep_penalty, 1.1),
+            "local_only": bool(local_only),
         }
         responses = {kind: "" for kind, _ in selected_models}
         labels = dict(selected_models)
@@ -1412,17 +1516,17 @@ with gr.Blocks(
             error_text = f"⚠️ Could not generate a response: {str(exc)[:300]}"
             yield messages + [{"role": "assistant", "content": error_text}], ""
 
-    chat_inputs = [chat_input, chatbot, temp_slider, top_p_slider, top_k_slider, max_tokens_slider, rep_penalty, model_type_test, model_dropdown, custom_model_id, trained_checkpoint_path]
+    chat_inputs = [chat_input, chatbot, temp_slider, top_p_slider, top_k_slider, max_tokens_slider, rep_penalty, model_type_test, model_dropdown, custom_model_id, trained_checkpoint_path, local_only_mode]
     chat_btn.click(chat_wrapper, chat_inputs, [chatbot, chat_input])
     chat_input.submit(chat_wrapper, chat_inputs, [chatbot, chat_input])
     clear_chat.click(lambda: ([], ""), None, [chatbot, chat_input])
     
-    def batch_wrapper(file, temp, max_tokens, model_type, model_choice, custom_id, checkpoint_path):
+    def batch_wrapper(file, temp, max_tokens, model_type, model_choice, custom_id, checkpoint_path, local_only=True):
         if file is None:
             return None, "Upload a CSV file with prompt-like examples first.", "No batch run started."
         model_id = model_id_from_choice(model_choice, custom_id)
         if not model_id:
-            return None, "Select a model or enter a custom Hugging Face model ID.", "No batch run started."
+            return None, "Select a model or enter a custom model ID/local folder.", "No batch run started."
         try:
             csv_path = str(getattr(file, "name", file))
             dataframe = pd.read_csv(csv_path)
@@ -1452,6 +1556,7 @@ with gr.Blocks(
                         "max_tokens": int(max_tokens),
                         "model_type": kind,
                         "model_path": checkpoint_path,
+                        "local_only": bool(local_only),
                     },
                     base_model_id=model_id,
                 )
@@ -1478,7 +1583,7 @@ with gr.Blocks(
 
     batch_btn.click(
         batch_wrapper,
-        [batch_file, temp_slider, max_tokens_slider, model_type_test, model_dropdown, custom_model_id, trained_checkpoint_path],
+        [batch_file, temp_slider, max_tokens_slider, model_type_test, model_dropdown, custom_model_id, trained_checkpoint_path, local_only_mode],
         [batch_results, batch_metrics, batch_status],
     )
     
@@ -1487,7 +1592,7 @@ with gr.Blocks(
         return gr.update(visible=push)
     push_hub.change(toggle_hub, [push_hub], [hub_id])
     
-    def export_wrapper(formats, push_hub, hub_id, gguf_quant, model_choice, custom_id, checkpoint_path):
+    def export_wrapper(formats, push_hub, hub_id, gguf_quant, model_choice, custom_id, checkpoint_path, local_only=True):
         if not formats:
             return (
                 "Select at least one export format.", pd.DataFrame(), "", "",
@@ -1505,6 +1610,7 @@ with gr.Blocks(
         export_config = {
             "formats": formats,
             "push_to_hub": bool(push_hub),
+            "local_only": bool(local_only),
             "hub_model_id": hub_id,
             "ollama_gguf": gguf_file_name,
         }
@@ -1535,7 +1641,7 @@ with gr.Blocks(
 
     export_btn.click(
         export_wrapper,
-        [export_formats, push_hub, hub_id, gguf_quant, model_dropdown, custom_model_id, trained_checkpoint_path],
+        [export_formats, push_hub, hub_id, gguf_quant, model_dropdown, custom_model_id, trained_checkpoint_path, local_only_mode],
         [export_logs, export_results, export_py_code, export_ollama_code, gguf_download_btn, modelfile_download_btn, safetensors_download_btn, gguf_file_output],
     )
     
@@ -1583,7 +1689,7 @@ with gr.Blocks(
     refresh_gpu.click(refresh_gpu_fn, None, [gpu_status, gpu_stats])
 
     # Hyperparameter search
-    def tune_wrapper(tune_lr, tune_r, tune_bs, tune_epochs, n_trials, dataset_source, model_choice, custom_id, deduplicate_data=False):
+    def tune_wrapper(tune_lr, tune_r, tune_bs, tune_epochs, n_trials, dataset_source, model_choice, custom_id, deduplicate_data=False, local_only=True):
         model_id = model_id_from_choice(model_choice, custom_id)
         search_space = {
             "tune_lr": bool(tune_lr),
@@ -1595,12 +1701,17 @@ with gr.Blocks(
             message = "Select a base model and load a dataset before running hyperparameter search."
             yield "", pd.DataFrame(), "{}", message, generate_tuning_code(search_space, int(n_trials))
             return
+        if local_only and not os.path.isfile(str(dataset_source)):
+            message = "Strict local-only mode needs a local dataset file for hyperparameter search."
+            yield "", pd.DataFrame(), "{}", message, generate_tuning_code(search_space, int(n_trials))
+            return
 
         base_config = {
             "model_id": model_id,
             "dataset_path": dataset_source,
             "use_lora": True,
             "deduplicate": bool(deduplicate_data),
+            "local_only": bool(local_only),
         }
         logs, trial_rows = [], []
         best_loss, best_params = float("inf"), {}
@@ -1648,7 +1759,7 @@ with gr.Blocks(
 
     tune_btn.click(
         tune_wrapper,
-        [tune_lr, tune_r, tune_bs, tune_epochs, n_trials, dataset_path, model_dropdown, custom_model_id, deduplicate_data],
+        [tune_lr, tune_r, tune_bs, tune_epochs, n_trials, dataset_path, model_dropdown, custom_model_id, deduplicate_data, local_only_mode],
         [tune_logs, tune_leaderboard, best_params, tune_status, tune_code],
     )
 
@@ -1692,15 +1803,15 @@ def main():
             "do not expose private data or credentials."
         )
 
+    host = os.environ.get("GRADIO_SERVER_NAME", "127.0.0.1")
+    port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
     print("🚀 LLM Forge Studio")
     print(f"📊 {get_gpu_info()['available']}")
     if share:
         print("🌐 Public Gradio share link enabled; treat the URL as public.")
     else:
-        print("🌐 Local - http://localhost:7860")
+        print(f"🌐 Local - http://localhost:{port}")
     print("👋 Overview has the workflow quick start.")
-    host = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
-    port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
     app.launch(server_name=host, server_port=port, share=share, show_error=True)
 
 

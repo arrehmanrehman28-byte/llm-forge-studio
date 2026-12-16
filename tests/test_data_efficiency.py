@@ -117,7 +117,10 @@ def test_hub_preview_streams_only_the_bounded_page(monkeypatch):
         return ({"text": f"row {index}"} for index in range(500))
 
     monkeypatch.setitem(sys.modules, "datasets", SimpleNamespace(load_dataset=load_dataset))
-    preview, message = utils.load_dataset_auto(hf_dataset_name="sample/dataset")
+    preview, message = utils.load_dataset_auto(
+        hf_dataset_name="sample/dataset",
+        local_only=False,
+    )
 
     assert len(preview) == utils.DATASET_PREVIEW_LIMIT
     assert calls == [("sample/dataset", {"split": "train", "streaming": True})]
@@ -135,6 +138,7 @@ def test_limited_hub_training_uses_streaming_and_stops_after_limit(monkeypatch):
     texts, _message = utils.load_training_texts(
         hf_dataset_name="sample/dataset",
         max_examples=5,
+        local_only=False,
     )
 
     assert texts == [f"row {index}" for index in range(5)]

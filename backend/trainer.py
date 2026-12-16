@@ -99,6 +99,7 @@ class _ProgressPump:
         use_flash = bool(config.get("use_flash", False))
         use_checkpoint = bool(config.get("gradient_checkpointing", True))
         max_seq_len = max(8, int(config.get("max_seq_len", 1024)))
+        local_only = bool(config.get("local_only", True))
 
         if use_qlora and not use_lora:
             raise ValueError("QLoRA needs LoRA adapters. Select LoRA or disable QLoRA.")
@@ -129,10 +130,20 @@ class _ProgressPump:
             raise ValueError("Flash Attention 2 requires a supported CUDA GPU and flash-attn installation.")
 
         deduplicate = bool(config.get("deduplicate", False))
-        if dataset_path and os.path.isfile(dataset_path):
-            texts, data_msg = load_training_texts(file_path=dataset_path, deduplicate=deduplicate)
+        if local_only and (not dataset_path or not os.path.isfile(str(dataset_path))):
+            raise ValueError("Local-only mode needs a local dataset file. Upload or select a local CSV, JSONL, JSON, or TXT file.")
+        if dataset_path and os.path.isfile(str(dataset_path)):
+            texts, data_msg = load_training_texts(
+                file_path=str(dataset_path),
+                deduplicate=deduplicate,
+                local_only=local_only,
+            )
         else:
-            texts, data_msg = load_training_texts(hf_dataset_name=dataset_path, deduplicate=deduplicate)
+            texts, data_msg = load_training_texts(
+                hf_dataset_name=dataset_path,
+                deduplicate=deduplicate,
+                local_only=local_only,
+            )
         self._emit({"type": "log", "message": data_msg})
         if not texts:
             raise RuntimeError(data_msg)
@@ -145,7 +156,7 @@ class _ProgressPump:
             split = data.train_test_split(test_size=validation_split, seed=42)
             train_data, eval_data = split["train"], split["test"]
 
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=local_only)
         if tokenizer.pad_token is None:
             if tokenizer.eos_token is not None:
                 tokenizer.pad_token = tokenizer.eos_token
@@ -203,7 +214,7 @@ class _ProgressPump:
         if len(train_ds) == 0:
             raise RuntimeError("No training sequences remain after tokenization. Check the dataset and sequence length.")
 
-        model_kwargs: Dict[str, Any] = {"torch_dtype": dtype}
+        model_kwargs: Dict[str, Any] = {"torch_dtype": dtype, "local_files_only": local_only}
         if has_cuda:
             model_kwargs["device_map"] = "auto"
         if use_flash:

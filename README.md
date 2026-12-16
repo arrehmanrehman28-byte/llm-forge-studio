@@ -19,7 +19,7 @@ Build a repeatable workflow for selecting a base model, preparing data, running 
 ## What it includes
 
 - **Fine-tuning:** LoRA, QLoRA 4-bit, and full fine-tuning for supported causal language models.
-- **Dataset prep:** CSV, JSONL, JSON, TXT, and Hugging Face dataset loading; bounded quality snapshot; optional duplicate removal.
+- **Dataset prep:** local CSV, JSONL, JSON, and TXT by default; optional Hugging Face dataset access only when local-only mode is disabled; bounded quality snapshot and optional duplicate removal.
 - **Training controls:** mixed precision, gradient accumulation/checkpointing, sequence packing, supported optimizers, validation-based early stopping, and best-validation-checkpoint restoration.
 - **From scratch:** configurable small GPT-2-style models and a tokenizer trained from a local corpus.
 - **Evaluation and testing:** recorded Trainer metrics, chat playground, batch prompts, base/checkpoint comparisons, and Optuna search.
@@ -65,13 +65,15 @@ make install-gpu                   # NVIDIA CUDA 12.1 PyTorch + optional trainin
 
 For a different CUDA or accelerator runtime, install its matching PyTorch build first, then install `requirements-training.txt`. QLoRA and the listed 8-bit optimizers need compatible CUDA hardware and optional packages. Full fine-tuning can require substantially more memory than adapter training.
 
-For Google Colab, open [`colab.ipynb`](colab.ipynb). It checks the runtime, refreshes a clean source checkout, pins Colab's existing PyTorch build during setup, and offers an optional timestamped Google Drive backup for generated outputs.
+**Strict local-only mode is on by default.** Training, inference, and the user dataset operate on the machine hosting the app, using local data files and model files in a local folder or Hugging Face cache. Hub datasets, model downloads, Hub uploads, and automatic `llama.cpp` clones are blocked in this mode, and Gradio/Hugging Face telemetry is disabled. To use an uncached model, deliberately turn local-only mode off for the download, then turn it back on; the app cannot train from weights that are not present locally. This is an application-level boundary, not a firewall: dependency installation and other host processes are outside it. A Colab runtime or public Gradio link is remote, not your personal computer, so do not use it for data that must stay on your device.
+
+For Google Colab, open [`colab.ipynb`](colab.ipynb). It checks the runtime, refreshes a clean source checkout, pins Colab's existing PyTorch build during setup, and offers an optional timestamped Google Drive backup for generated outputs. Colab executes on Google's servers, so strict local-only mode there means local to that VM—not offline or local to your PC.
 
 > **Colab security:** the UI needs a temporary public Gradio link to reach the Colab runtime. Anyone with the link can interact with the unauthenticated app while the runtime is active. Do not use private data or credentials in a shared session.
 
 ## Typical workflow
 
-1. **Base model:** select a catalog model or enter a Hugging Face model ID; review its model card, access requirements, license, and hardware needs.
+1. **Base model:** select a catalog model or enter a model ID/local folder; with strict local-only mode on, its weights must already be in the folder or local cache.
 2. **Dataset:** preview supported formats. The quality snapshot covers up to the first 100 rows; word counts and split counts are estimates, not tokenizer measurements or a full audit.
 3. **Train:** in the Dataset tab, use **Apply beginner setup** to prefill a one-epoch LoRA run with conservative batch/sequence settings, then review and start it yourself. Or customize LoRA, QLoRA, or full fine-tuning settings. Optional deduplication removes examples matching after case/whitespace normalization. Early stopping requires validation data; when validation is available, the best checkpoint by validation loss is restored before saving.
 4. **Evaluate:** inspect recorded training signals and use representative held-out prompts. Training loss alone does not establish task quality.
@@ -90,9 +92,9 @@ The fine-tuning loader recognizes common fields:
 | Prompt/completion | `prompt` and `completion` |
 | Question/answer | `question` and `answer` |
 
-Previews show at most 100 rows. CSV, JSONL, TXT, and Hub previews read incrementally; a single-document JSON preview still parses the full document, so prefer JSONL for very large files. Training keeps the selected text examples in memory.
+Previews show at most 100 rows. CSV, JSONL, and TXT previews read incrementally; Hub preview is available only when strict local-only mode is disabled. A single-document JSON preview still parses the full document, so prefer JSONL for very large files. Training keeps the selected text examples in memory.
 
-Hyperparameter search loads up to the first 256 usable examples once and reuses that sample across trials. CSV, JSONL, TXT, and Hub sources are read incrementally for this bounded sample; a single-document JSON file must still be parsed in full.
+Hyperparameter search loads up to the first 256 usable examples once and reuses that sample across trials. CSV, JSONL, and TXT sources are read incrementally for this bounded sample; Hub sources require local-only mode to be disabled. A single-document JSON file must still be parsed in full.
 
 Keep an untouched copy of source data. Review data quality, privacy, provenance, and license terms before training or sharing. The historical corpora in [`examples/datasets/`](examples/datasets/README.md) are retained as format examples; some include outdated or unverified claims. They are not curated training data, benchmarks, or evidence of model quality—review and sanitize them before use.
 
@@ -105,13 +107,15 @@ python backend/server.py             # http://localhost:8000/docs
 python app.py                        # http://localhost:7860
 ```
 
+Both services bind to loopback by default; API requests use local-only model access unless an explicit `"local_only": false` is supplied. The API has no authentication by default. Do not expose it to a network without adding an appropriate security boundary.
+
 Or start the Docker Compose services:
 
 ```bash
 docker compose up --build
 ```
 
-The Docker image includes a CPU training stack and can be large. See [`docker-compose.yml`](docker-compose.yml) for services and ports.
+The local UI and API bind to loopback by default. Docker Compose also publishes both ports on `127.0.0.1` only. To expose a service to other devices, change the bind settings deliberately and protect it with an appropriate network boundary; the app does not provide authentication by default. The Docker image includes a CPU training stack and can be large. See [`docker-compose.yml`](docker-compose.yml) for services and ports.
 
 ## Development
 
@@ -120,7 +124,7 @@ python -m pip install -e ".[dev]"
 make check                           # compile, smoke tests, pip check, diff check
 ```
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contribution guide, [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for step-by-step instructions, and [`SECURITY.md`](SECURITY.md) for vulnerability reporting. Real end-to-end training is not part of the lightweight smoke suite because it requires installing PyTorch and downloading model weights.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contribution guide, [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for step-by-step instructions, and [`SECURITY.md`](SECURITY.md) for vulnerability reporting. Real end-to-end training is not part of the lightweight smoke suite because it requires installing PyTorch and making suitable model weights available locally.
 
 ## Open source and licensing
 

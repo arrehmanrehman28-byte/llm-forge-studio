@@ -1,7 +1,7 @@
 """
 LLM Forge - Exporter Module - REAL Export
-Exports your trained model to SafeTensors, PyTorch, ONNX, GGUF (llama.cpp)
-and pushes to Hugging Face Hub. No placeholder files.
+Exports trained models to SafeTensors, PyTorch, ONNX, GGUF (llama.cpp),
+and optionally publishes to the Hub only when local-only mode is disabled.
 """
 import os
 import json
@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from typing import Dict, List
 from datetime import datetime
+
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 EXPORT_DIR = "./exports"
 os.makedirs(EXPORT_DIR, exist_ok=True)
@@ -28,7 +30,8 @@ def get_export_size(format_type: str) -> str:
 
 
 def _load_trained_model(checkpoint_path: str = "./checkpoints",
-                        base_model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> Dict:
+                        base_model_id: str = "Qwen/Qwen2-0.5B-Instruct",
+                        local_files_only: bool = True) -> Dict:
     """Load the trained model (merged) for export."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -58,17 +61,21 @@ def _load_trained_model(checkpoint_path: str = "./checkpoints",
             pass
 
     if os.path.exists(os.path.join(ckpt, "config.json")) and not os.path.exists(adapter_config_path):
-        model = AutoModelForCausalLM.from_pretrained(ckpt)
-        tokenizer = AutoTokenizer.from_pretrained(ckpt)
+        model = AutoModelForCausalLM.from_pretrained(ckpt, local_files_only=local_files_only)
+        tokenizer = AutoTokenizer.from_pretrained(ckpt, local_files_only=local_files_only)
     else:
         has_cuda = torch.cuda.is_available()
         supports_bf16 = has_cuda and getattr(torch.cuda, "is_bf16_supported", lambda: False)()
         dtype = torch.bfloat16 if supports_bf16 else (torch.float16 if has_cuda else torch.float32)
-        base = AutoModelForCausalLM.from_pretrained(base_model_id, torch_dtype=dtype,
-                                                    device_map="auto" if has_cuda else None)
+        base = AutoModelForCausalLM.from_pretrained(
+            base_model_id,
+            torch_dtype=dtype,
+            device_map="auto" if has_cuda else None,
+            local_files_only=local_files_only,
+        )
         model = PeftModel.from_pretrained(base, ckpt)
         model = model.merge_and_unload()
-        tokenizer = AutoTokenizer.from_pretrained(base_model_id)
+        tokenizer = AutoTokenizer.from_pretrained(base_model_id, local_files_only=local_files_only)
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
     if tokenizer.pad_token is None:
@@ -76,10 +83,15 @@ def _load_trained_model(checkpoint_path: str = "./checkpoints",
     return {"model": model, "tokenizer": tokenizer}
 
 
-def _ensure_llama_cpp() -> str:
-    """Ensure a llama.cpp checkout exists for GGUF conversion."""
+def _ensure_llama_cpp(local_only: bool = True) -> str:
+    """Return an installed llama.cpp checkout, cloning only when online mode allows it."""
     if os.path.exists(os.path.join(LLAMA_CPP_DIR, "convert_hf_to_gguf.py")):
         return LLAMA_CPP_DIR
+    if local_only:
+        raise RuntimeError(
+            "Local-only mode is on and llama.cpp is not installed locally. "
+            "Install/build it before requesting GGUF conversion."
+        )
     os.makedirs(LLAMA_CPP_DIR, exist_ok=True)
     print("📦 Cloning llama.cpp for GGUF conversion (one-time)...")
     subprocess.run(
@@ -89,11 +101,16 @@ def _ensure_llama_cpp() -> str:
     return LLAMA_CPP_DIR
 
 
-def _convert_gguf(model_dir: str, outfile: str, outtype: str) -> str:
-    """Convert Hugging Face weights to GGUF, quantizing Q4/Q8 when requested."""
+def _convert_gguf(
+    model_dir: str,
+    outfile: str,
+    outtype: str,
+    local_only: bool = True,
+) -> str:
+    """Convert local model weights to GGUF without cloning tools in local-only mode."""
     import sys
 
-    cpp = _ensure_llama_cpp()
+    cpp = _ensure_llama_cpp(local_only=local_only)
     converter = os.path.join(cpp, "convert_hf_to_gguf.py")
     if outtype == "f16":
         command = [sys.executable, converter, model_dir, "--outtype", "f16", "--outfile", outfile]
@@ -150,10 +167,15 @@ def export_model(export_config: Dict, checkpoint_path: str = "./checkpoints",
     logs = []
 
     formats = export_config.get('formats', [])
+    local_only = bool(export_config.get("local_only", True))
     model_dir = os.path.join(EXPORT_DIR, "final-model")
 
     try:
-        loaded = _load_trained_model(checkpoint_path, base_model_id)
+        loaded = _load_trained_model(
+            checkpoint_path,
+            base_model_id,
+            local_files_only=local_only,
+        )
         model, tokenizer = loaded["model"], loaded["tokenizer"]
     except Exception as e:
         for fmt in formats:
@@ -208,7 +230,7 @@ def export_model(export_config: Dict, checkpoint_path: str = "./checkpoints",
             elif fmt in ("gguf_q4", "gguf_q8", "gguf_f16"):
                 outtype = {"gguf_q4": "q4", "gguf_q8": "q8", "gguf_f16": "f16"}[fmt]
                 outfile = os.path.join(EXPORT_DIR, f"model-{fmt}.gguf")
-                _convert_gguf(model_dir, outfile, outtype)
+                _convert_gguf(model_dir, outfile, outtype, local_only=local_only)
                 size = os.path.getsize(outfile) / 1024 / 1024
                 results.append({"format": fmt, "file": os.path.basename(outfile), "path": outfile,
                                 "size": f"{size:.1f} MB", "status": "✅ Exported"})
@@ -252,8 +274,14 @@ SYSTEM """You are a helpful AI assistant fine-tuned with LLM Forge Studio."""
             results.append({"format": fmt, "status": f"❌ {str(e)[:150]}"})
             logs.append(f"❌ {fmt} failed: {e}")
 
-    # Real HF Hub push
-    if export_config.get('push_to_hub'):
+    # Hub uploads are explicitly blocked in strict local-only mode.
+    if export_config.get("push_to_hub") and local_only:
+        results.append({
+            "format": "hf_hub",
+            "status": "❌ Local-only mode is on; disable it explicitly before uploading to the Hub.",
+        })
+        logs.append("❌ Skipped Hub upload because local-only mode is enabled.")
+    elif export_config.get("push_to_hub"):
         hub_id = export_config.get('hub_model_id', 'username/my-fine-tuned-model')
         token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
         if not token:
@@ -280,21 +308,23 @@ def generate_export_code(
     base_model_id: str = "Qwen/Qwen2-0.5B-Instruct",
     checkpoint_path: str = "./checkpoints",
 ) -> Dict[str, str]:
-    """Generate examples that match the selected base model and checkpoint."""
+    """Generate examples that match the selected model and local-only policy."""
+    local_only = bool(export_config.get("local_only", True))
     python_code = f'''# Load a fine-tuned checkpoint produced by LLM Forge Studio.
 from pathlib import Path
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 base_model_id = {base_model_id!r}
 checkpoint = Path({checkpoint_path!r})
+local_files_only = {local_only!r}
 if (checkpoint / "adapter_config.json").exists():
     from peft import PeftModel
-    base = AutoModelForCausalLM.from_pretrained(base_model_id)
+    base = AutoModelForCausalLM.from_pretrained(base_model_id, local_files_only=local_files_only)
     model = PeftModel.from_pretrained(base, str(checkpoint)).merge_and_unload()
-    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint))
+    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint), local_files_only=local_files_only)
 else:
-    model = AutoModelForCausalLM.from_pretrained(str(checkpoint))
-    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint))
+    model = AutoModelForCausalLM.from_pretrained(str(checkpoint), local_files_only=local_files_only)
+    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint), local_files_only=local_files_only)
 
 model.save_pretrained("./exports/final-model", safe_serialization=True)
 tokenizer.save_pretrained("./exports/final-model")
@@ -303,7 +333,10 @@ tokenizer.save_pretrained("./exports/final-model")
 ollama create my-custom-model -f ./exports/Modelfile
 ollama run my-custom-model "Write a response to this prompt"
 '''
-    hf_code = f'''# Upload only after checking the model license and repository access.
+    if local_only:
+        hf_code = "# Hub upload is disabled while local-only mode is enabled.\n"
+    else:
+        hf_code = f'''# Upload only after checking the model license and repository access.
 from huggingface_hub import HfApi
 import os
 

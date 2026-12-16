@@ -2,14 +2,16 @@
 LLM Forge - Tester Module - REAL Inference
 Loads your actual trained model and generates real responses.
 
-Fallback to a clearly-labelled mock ONLY if no trained model exists or
-torch/transformers are not installed.
+Inference runs locally; strict local-only mode never downloads missing weights and reports cache misses.
+When no model runtime is available, output is an explicitly labelled demo placeholder.
 """
 import os
 import csv
 import json
 import time
 from typing import List, Dict, Generator, Optional
+
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 _MODEL_CACHE: Dict[str, Dict] = {}
 
@@ -57,7 +59,7 @@ def _find_scratch_model(base: str = "./scratch_models") -> Optional[str]:
 
 
 def _load_model(kind: str, model_id: str = "Qwen/Qwen2-0.5B-Instruct",
-                checkpoint_path: str = None) -> Dict:
+                checkpoint_path: str = None, local_only: bool = True) -> Dict:
     """Load (and cache) a real model. kind: 'finetuned' | 'base' | 'scratch'."""
     if not _have_torch():
         raise RuntimeError("PyTorch/transformers not installed")
@@ -78,7 +80,7 @@ def _load_model(kind: str, model_id: str = "Qwen/Qwen2-0.5B-Instruct",
                     model_id = json.load(file).get("base_model_name_or_path") or model_id
             except (OSError, json.JSONDecodeError):
                 pass
-    cache_key = f"{kind}:{model_id}:{checkpoint_key}"
+    cache_key = f"{kind}:{model_id}:{checkpoint_key}:local={bool(local_only)}"
     if cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
 
@@ -92,31 +94,54 @@ def _load_model(kind: str, model_id: str = "Qwen/Qwen2-0.5B-Instruct",
         if os.path.isfile(os.path.join(ckpt, "adapter_config.json")):
             from peft import PeftModel
 
-            base = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype, device_map=device_map)
+            base = AutoModelForCausalLM.from_pretrained(
+                model_id,
+                torch_dtype=dtype,
+                device_map=device_map,
+                local_files_only=local_only,
+            )
             model = PeftModel.from_pretrained(base, ckpt)
             model = model.merge_and_unload()
         else:
-            model = AutoModelForCausalLM.from_pretrained(ckpt, torch_dtype=dtype, device_map=device_map)
+            model = AutoModelForCausalLM.from_pretrained(
+                ckpt,
+                torch_dtype=dtype,
+                device_map=device_map,
+                local_files_only=local_only,
+            )
         tok_dir = ckpt
     elif kind == "scratch":
         sc = _find_scratch_model()
         if not sc:
             raise RuntimeError("No from-scratch model found - train one first")
-        model = AutoModelForCausalLM.from_pretrained(sc, torch_dtype=dtype, device_map=device_map)
+        model = AutoModelForCausalLM.from_pretrained(
+            sc,
+            torch_dtype=dtype,
+            device_map=device_map,
+            local_files_only=local_only,
+        )
         tok_dir = sc
     else:  # base
-        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype, device_map=device_map)
+        model = AutoModelForCausalLM.from_pretrained(
+            model_id,
+            torch_dtype=dtype,
+            device_map=device_map,
+            local_files_only=local_only,
+        )
         tok_dir = None
 
     if tok_dir and os.path.exists(os.path.join(tok_dir, "tokenizer_config.json")):
-        tokenizer = AutoTokenizer.from_pretrained(tok_dir)
+        tokenizer = AutoTokenizer.from_pretrained(tok_dir, local_files_only=local_only)
     elif tok_dir and os.path.exists(os.path.join(tok_dir, "tokenizer.json")):
         from transformers import PreTrainedTokenizerFast
         tokenizer = PreTrainedTokenizerFast(tokenizer_file=os.path.join(tok_dir, "tokenizer.json"))
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token or "<pad>"
     else:
-        tokenizer = AutoTokenizer.from_pretrained(model_id if kind != "scratch" else tok_dir or model_id)
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_id if kind != "scratch" else tok_dir or model_id,
+            local_files_only=local_only,
+        )
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
 
@@ -151,13 +176,19 @@ def generate_response(prompt: str, config: Dict = None, model_path: str = None,
     top_p = float(config.get('top_p', 0.9))
     top_k = int(config.get('top_k', 40))
     rep_penalty = float(config.get('repetition_penalty', 1.1))
+    local_only = bool(config.get("local_only", True))
 
     if not _have_torch():
         yield f"⚠️ PyTorch/transformers not installed - {mock_generate(prompt, config)}"
         return
 
     try:
-        entry = _load_model(model_type, base_model_id, model_path)
+        entry = _load_model(
+            model_type,
+            base_model_id,
+            model_path,
+            local_only=local_only,
+        )
         model, tokenizer = entry["model"], entry["tokenizer"]
 
         import torch
@@ -185,8 +216,15 @@ def generate_response(prompt: str, config: Dict = None, model_path: str = None,
             yield word + " "
             time.sleep(0.02)
     except Exception as e:
-        # Fallback: labelled mock so the UI never breaks
-        yield f"⚠️ Could not load trained model ({str(e)[:120]}). Demo response: {mock_generate(prompt, config)}"
+        # Never hide a local-only model/cache miss behind a simulated model response.
+        if local_only:
+            yield (
+                "⚠️ Local-only mode could not load this model from a local folder or cache. "
+                "Select a local model directory or cache the weights first. "
+                f"Details: {str(e)[:160]}"
+            )
+        else:
+            yield f"⚠️ Could not load trained model ({str(e)[:120]}). Demo response: {mock_generate(prompt, config)}"
 
 
 
@@ -208,7 +246,12 @@ def batch_inference(prompts: List[str], config: Dict = None,
     entry = None
     if use_real:
         try:
-            entry = _load_model(model_type, base_model_id, (config or {}).get("model_path"))
+            entry = _load_model(
+                model_type,
+                base_model_id,
+                (config or {}).get("model_path"),
+                local_only=bool((config or {}).get("local_only", True)),
+            )
         except Exception:
             entry = None
 
@@ -259,8 +302,9 @@ def _generate_once(entry: Dict, prompt: str, config: Dict) -> str:
 def calculate_metrics(predictions: List[str], references: List[str] = None,
                       model_type: str = "finetuned",
                       base_model_id: str = "Qwen/Qwen2-0.5B-Instruct",
-                      latencies: List[float] = None) -> Dict:
-    """Calculate model metrics; speed is N/A unless generation timings are supplied."""
+                      latencies: List[float] = None,
+                      local_only: bool = True) -> Dict:
+    """Calculate local metrics; Hub-backed ROUGE/BLEU modules are opt-in with local_only=False."""
     tokens = sum(len(p.split()) for p in predictions)
     elapsed = sum(max(0.0, float(value)) for value in (latencies or []))
     avg_latency = elapsed / len(latencies) if latencies and elapsed > 0 else None
@@ -277,7 +321,7 @@ def calculate_metrics(predictions: List[str], references: List[str] = None,
     # Real perplexity from the model if available
     if _have_torch():
         try:
-            entry = _load_model(model_type, base_model_id)
+            entry = _load_model(model_type, base_model_id, local_only=local_only)
             model, tokenizer = entry["model"], entry["tokenizer"]
             import torch
             losses = []
@@ -292,8 +336,8 @@ def calculate_metrics(predictions: List[str], references: List[str] = None,
                 metrics["perplexity"] = round(float(torch.exp(torch.tensor(sum(losses) / len(losses)))), 2)
         except Exception:
             pass
-    # ROUGE/BLEU when references are provided
-    if references:
+    # Evaluate's metric scripts may be fetched from the Hub, so skip them by default.
+    if references and not local_only:
         try:
             import evaluate
             rouge = evaluate.load("rouge")
@@ -308,29 +352,40 @@ def calculate_metrics(predictions: List[str], references: List[str] = None,
     return metrics
 
 
-def generate_api_code(model_path: str = "./checkpoints") -> Dict[str, str]:
-    python_code = f'''# Use your fine-tuned model via API
+def generate_api_code(
+    model_path: str = "./checkpoints",
+    base_model_id: str = "Qwen/Qwen2-0.5B-Instruct",
+    local_only: bool = True,
+) -> Dict[str, str]:
+    python_code = f'''# Use your fine-tuned model through the local API or load it directly.
 import requests
 
+local_only = {bool(local_only)!r}
 url = "http://localhost:8000/api/generate"
 payload = {{
     "prompt": "Explain quantum computing",
     "temperature": 0.7,
     "max_tokens": 150,
-    "top_p": 0.9
+    "top_p": 0.9,
+    "local_only": local_only,
 }}
 
 response = requests.post(url, json=payload)
 print(response.json()["response"])
 
-# Or load the model directly in Python
+# Or load the adapter directly in Python. The weights must be local when
+# local_only is True; use an approved local path or Hugging Face cache.
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import PeftModel
 
-base_model = "Qwen/Qwen2-0.5B-Instruct"
-tokenizer = AutoTokenizer.from_pretrained(base_model)
-model = AutoModelForCausalLM.from_pretrained(base_model, device_map="auto")
-model = PeftModel.from_pretrained(model, "{model_path}")
+base_model = {base_model_id!r}
+tokenizer = AutoTokenizer.from_pretrained(base_model, local_files_only=local_only)
+model = AutoModelForCausalLM.from_pretrained(
+    base_model,
+    device_map="auto",
+    local_files_only=local_only,
+)
+model = PeftModel.from_pretrained(model, {model_path!r})
 model = model.merge_and_unload()
 
 inputs = tokenizer("Hello, how are you?", return_tensors="pt")
@@ -342,7 +397,8 @@ print(tokenizer.decode(outputs[0], skip_special_tokens=True))
   -d '{{
     "prompt": "Write a Python function to sort a list",
     "temperature": 0.7,
-    "max_tokens": 200
+    "max_tokens": 200,
+    "local_only": {str(bool(local_only)).lower()}
   }}'
 '''
     return {"python": python_code, "curl": curl_code}

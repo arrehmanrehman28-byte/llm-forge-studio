@@ -35,7 +35,7 @@ run-api:  ## Run FastAPI only
 run-ui:  ## Run Gradio only
 	python app.py
 
-train:  ## Run a real one-epoch LoRA smoke run (downloads the selected model)
+train:  ## Run a real one-epoch LoRA smoke run using the locally cached model
 	python - <<-'PY'
 	from backend.trainer import train_model
 	import os
@@ -52,6 +52,7 @@ train:  ## Run a real one-epoch LoRA smoke run (downloads the selected model)
 	    "optimizer": "adamw_torch",
 	    "max_seq_len": 256,
 	    "validation_split": 0.1,
+	    "local_only": True,
 	}
 	updates = list(train_model(config, "sample_data.csv"))
 	errors = [update["error"] for update in updates if update.get("error")]
