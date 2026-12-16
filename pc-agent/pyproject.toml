@@ -10,5 +10,6 @@ dependencies = ["PyYAML>=6,<7", "python-dotenv>=1,<2"]
 desktop = ["pyautogui>=0.9.54,<0.10", "Pillow>=10"]
 [project.scripts]
 forge-agent = "agent.cli:main"
+forge-agent-api = "agent.api:main"
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -35,3 +35,16 @@ Change `model` to another installed chat model if needed. For a keyless OpenAI-c
 For optional GUI control install `python -m pip install -e '.[desktop]'`, set `desktop: true`, and use an interactive desktop session. Screen capture creates a new `capture.png`; click uses screen coordinates and type accepts printable ASCII only. Check focus and pointer position before approval. macOS may require Accessibility/Screen Recording permissions; Linux generally requires X11 and screenshot support, and Wayland may restrict input. Headless desktops are not supported. Desktop actions and browser navigation are **not confined to the workspace**. A successful dispatch does not verify the visible desktop outcome.
 
 Run as a normal user, ideally inside a disposable VM. Use a trusted launch directory and configuration. `agent-audit.jsonl` stores full plans and results, potentially including sensitive text and file contents: restrict access and rotate/delete it yourself. Never enter secrets in goals. Experimental software, provided without warranty under the MIT License.
+
+## Local HTTP service
+
+After the model setup above, generate a private token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`) and set `FORGE_API_TOKEN` in `.env`. From this directory run `forge-agent-api` (default port 8765). In a second terminal set `FORGE_API_TOKEN` to the same value and request a preview:
+
+```sh
+curl http://127.0.0.1:8765/health
+curl -X POST http://127.0.0.1:8765/v1/plans \
+  -H "Authorization: Bearer $FORGE_API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"goal":"List workspace files"}'
+```
+
+`/health` checks the service, not model availability. A successful plan looks like `{"status":"dry-run","plan":{"tool":"list","args":{}}}`. The service processes one request at a time and accepts only goals, not client-selected providers, paths to configuration, or execution flags. Provider calls and local auditing still occur. No PC tool executes over HTTP, even with `DRY_RUN=false`. Use the interactive CLI for approved actions. Keep this local development service on loopback; do not expose or tunnel it to the internet.
