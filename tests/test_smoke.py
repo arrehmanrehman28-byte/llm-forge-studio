@@ -69,21 +69,95 @@ def test_gradio_config_schemas_are_gradio_client_compatible():
         assert not has_boolean_additional_properties(schema)
 
 
-def test_colab_setup_pins_its_preinstalled_torch_build():
+def test_colab_notebook_pins_torch_refreshes_clean_checkouts_and_explains_public_link():
+    import ast
     import json
     from pathlib import Path
 
     notebook = json.loads(Path("colab.ipynb").read_text(encoding="utf-8"))
-    setup_cell = next(
+    assert notebook["nbformat"] == 4
+    assert all(not cell.get("outputs") for cell in notebook["cells"] if cell["cell_type"] == "code")
+
+    code_cells = ["".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    for source in code_cells:
+        without_magics = "\n".join(
+            line for line in source.splitlines() if not line.lstrip().startswith("%")
+        )
+        ast.parse(without_magics)
+    setup_cell = next(cell for cell in code_cells if "requirements-colab.txt" in cell)
+    checkout_cell = next(cell for cell in code_cells if '"git", "status", "--porcelain"' in cell)
+    launch_cell = next(cell for cell in code_cells if "%run app.py" in cell)
+    backup_cell = next(cell for cell in code_cells if "google.colab import drive" in cell)
+    markdown = "\n".join(
         "".join(cell["source"])
         for cell in notebook["cells"]
-        if cell["cell_type"] == "code"
-        and "requirements-colab.txt" in "".join(cell["source"])
-    )
+        if cell["cell_type"] == "markdown"
+    ).lower()
 
-    assert "torch=={torch.__version__}" in setup_cell
-    assert "-c', str(constraints)" in setup_cell
-    assert "Keeping Colab-provided PyTorch pinned" in setup_cell
+    assert 'torch=={torch_version}' in setup_cell
+    assert '"-c",' in setup_cell
+    assert 'installed_torch = version("torch")' in setup_cell
+    assert '"git", "fetch", "--depth", "1", "origin", SOURCE_REF' in "\n".join(code_cells)
+    assert '"git", "status", "--porcelain"' in checkout_cell
+    assert 'os.environ["GRADIO_SHARE"] = "true"' in launch_cell
+    assert "anyone with that link" in markdown
+    assert "shutil.copytree(source, backup_dir / folder)" in backup_cell
+    assert "uuid.uuid4()" in backup_cell
+
+
+def test_local_launch_does_not_create_a_public_link_without_opt_in(monkeypatch):
+    import app as ui
+
+    launches = []
+    monkeypatch.setattr(ui, "is_colab", lambda: False)
+    monkeypatch.setattr(ui, "get_gpu_info", lambda: {"available": "CPU runtime"})
+    monkeypatch.setattr(ui.app, "launch", lambda **kwargs: launches.append(kwargs))
+    monkeypatch.delenv("GRADIO_SHARE", raising=False)
+
+    ui.main()
+
+    assert len(launches) == 1
+    assert launches[0]["share"] is False
+    assert launches[0]["server_name"] == "0.0.0.0"
+
+
+def test_colab_launch_requires_an_explicit_public_link_opt_in(monkeypatch):
+    import pytest
+    import app as ui
+
+    launches = []
+    monkeypatch.setattr(ui, "is_colab", lambda: True)
+    monkeypatch.setattr(ui.app, "launch", lambda **kwargs: launches.append(kwargs))
+    monkeypatch.delenv("GRADIO_SHARE", raising=False)
+
+    with pytest.raises(RuntimeError, match="GRADIO_SHARE=true"):
+        ui.main()
+
+    assert launches == []
+
+
+def test_explicit_gradio_share_setting_is_forwarded_to_launch(monkeypatch):
+    import app as ui
+
+    launches = []
+    monkeypatch.setattr(ui, "is_colab", lambda: False)
+    monkeypatch.setattr(ui, "get_gpu_info", lambda: {"available": "CPU runtime"})
+    monkeypatch.setattr(ui.app, "launch", lambda **kwargs: launches.append(kwargs))
+    monkeypatch.setenv("GRADIO_SHARE", "TRUE")
+
+    ui.main()
+
+    assert len(launches) == 1
+    assert launches[0]["share"] is True
+
+
+def test_parse_lr_handles_labeled_and_invalid_values():
+    import app as ui
+
+    assert ui.parse_lr("2e-4 - Faster (Recommended)") == 2e-4
+    assert ui.parse_lr("not a learning rate") == 2e-4
+    assert ui.parse_lr("-1") == 2e-4
+    assert ui.parse_lr("nan") == 2e-4
 
 
 def test_dataset_loader_reads_sample_csv():

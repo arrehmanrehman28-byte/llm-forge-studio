@@ -192,8 +192,17 @@ MODEL_MAP = {
 def clean_id(choice): return MODEL_MAP.get(choice, choice)
 
 def is_colab():
-    try: import google.colab; return True
-    except: return False
+    """Return whether this process is running inside a Google Colab runtime."""
+    try:
+        import google.colab  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _public_share_enabled():
+    """Require an explicit environment opt-in before creating a public Gradio link."""
+    return os.environ.get("GRADIO_SHARE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 def model_id_from_choice(choice, custom_id=""):
     """Resolve the selected catalog item or a user-entered Hugging Face ID."""
@@ -337,16 +346,13 @@ def load_sample_data():
 
 
 def parse_lr(val):
-    """Fix: handle '2e-4 - Faster (Recommended)' -> 2e-4"""
+    """Parse a learning-rate choice and fall back safely for invalid input."""
+    candidate = str(val or "").split(" - ", 1)[0].strip().split()
     try:
-        return float(val)
-    except:
-        try:
-            # Split by ' - ' and take first part, e.g., '2e-4 - Faster' -> '2e-4'
-            s = str(val).split(' - ')[0].strip().split()[0]
-            return float(s)
-        except:
-            return 2e-4  # safe default
+        learning_rate = float(candidate[0])
+    except (IndexError, ValueError, TypeError):
+        return 2e-4
+    return learning_rate if 0 < learning_rate < float("inf") else 2e-4
 
 def training_flow(
     model_choice,
@@ -1547,13 +1553,25 @@ app.get_config_file = _client_compatible_config
 
 
 def main():
+    running_in_colab = is_colab()
+    share = _public_share_enabled()
+    if running_in_colab and not share:
+        raise RuntimeError(
+            "Colab cannot access the local Gradio URL. To create a temporary public link, "
+            "set GRADIO_SHARE=true in the launch cell. Anyone with the link can use the app; "
+            "do not expose private data or credentials."
+        )
+
     print("🚀 LLM Forge Studio")
     print(f"📊 {get_gpu_info()['available']}")
-    print(f"🌐 {'Colab - Public link' if is_colab() else 'Local - http://localhost:7860'}")
+    if share:
+        print("🌐 Public Gradio share link enabled; treat the URL as public.")
+    else:
+        print("🌐 Local - http://localhost:7860")
     print("👋 Overview has the workflow quick start.")
     host = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
     port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
-    app.launch(server_name=host, server_port=port, share=is_colab(), show_error=True)
+    app.launch(server_name=host, server_port=port, share=share, show_error=True)
 
 
 if __name__ == "__main__":

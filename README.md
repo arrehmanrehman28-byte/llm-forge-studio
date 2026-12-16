@@ -65,7 +65,9 @@ make install-gpu                   # NVIDIA CUDA 12.1 PyTorch + optional trainin
 
 For a different CUDA or accelerator runtime, install its matching PyTorch build first, then install `requirements-training.txt`. QLoRA and the listed 8-bit optimizers need compatible CUDA hardware and optional packages. Full fine-tuning can require substantially more memory than adapter training.
 
-For Google Colab, open [`colab.ipynb`](colab.ipynb). Its setup cell keeps Colab's existing PyTorch build pinned while installing the app and optional training libraries.
+For Google Colab, open [`colab.ipynb`](colab.ipynb). It checks the runtime, refreshes a clean source checkout, pins Colab's existing PyTorch build during setup, and offers an optional timestamped Google Drive backup for generated outputs.
+
+> **Colab security:** the UI needs a temporary public Gradio link to reach the Colab runtime. Anyone with the link can interact with the unauthenticated app while the runtime is active. Do not use private data or credentials in a shared session.
 
 ## Typical workflow
 
