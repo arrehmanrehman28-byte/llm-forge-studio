@@ -40,6 +40,20 @@ python app.py                      # http://localhost:7860
 
 This installs the lightweight UI/API runtime. It does **not** install PyTorch or download model weights.
 
+## Windows portable executable
+
+A native Windows x64 build is created by the [Windows build workflow](.github/workflows/windows-exe.yml) when relevant files change. Download the `LLMForgeStudio-windows-x64` artifact from that Actions run, extract the ZIP, and run `LLMForgeStudio.exe` from inside the extracted folder. The app opens the local UI at `http://127.0.0.1:7860`; keep the console window open while using it. The build is unsigned, so Windows may show a SmartScreen publisher warning.
+
+To build locally on Windows with Python 3.11:
+
+```powershell
+py -3.11 -m venv .venv-build
+.\.venv-build\Scripts\Activate.ps1
+.\packaging\windows\build.ps1
+```
+
+The portable build includes the UI runtime and sample data, but does **not** bundle PyTorch, Transformers, training libraries, or model weights. It can launch the interface, but real model training and inference require the Python setup described above. Checkpoints, exports, and scratch models are written to `%LOCALAPPDATA%\LLM Forge Studio`; set `LLM_FORGE_HOME` before launch to use a different writable directory. Keep the extracted bundle together; the `.exe` depends on the adjacent runtime files.
+
 ## Enable real training and inference
 
 Install a platform-appropriate PyTorch build and the optional training dependencies. The Makefile provides common setups:

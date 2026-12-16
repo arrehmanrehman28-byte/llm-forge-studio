@@ -1,0 +1,42 @@
+name: Windows executable
+
+on:
+  push:
+    paths:
+      - 'app.py'
+      - 'backend/**'
+      - 'desktop_launcher.py'
+      - 'requirements.txt'
+      - 'requirements-build.txt'
+      - 'sample_data.csv'
+      - 'packaging/windows/**'
+      - '.github/workflows/windows-exe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build portable Windows x64 bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+      - name: Build the portable bundle
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+      - name: Upload Windows bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: LLMForgeStudio-windows-x64
+          path: dist/LLMForgeStudio-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,2 @@
+# Windows portable app packaging; install alongside requirements.txt.
+pyinstaller>=6.11,<7
