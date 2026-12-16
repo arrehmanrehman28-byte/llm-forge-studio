@@ -185,7 +185,7 @@ class _Pump:
         if not texts:
             raise RuntimeError("No text found in dataset - cannot pre-train")
 
-        ds = Dataset.from_list([{"text": t} for t in texts])
+        ds = Dataset.from_dict({"text": texts})
 
         def tokenize(batch):
             return tokenizer(batch["text"], truncation=True, max_length=context)

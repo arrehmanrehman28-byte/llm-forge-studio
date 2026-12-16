@@ -1,10 +1,11 @@
 """Dataset preview, model metadata, hardware detection, and code-generation helpers."""
-import os
-import re
 import json
 import math
+import os
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
 import pandas as pd
-from typing import Dict, Any, Tuple, Optional, List
 
 
 def safe_name(name: str) -> str:
@@ -30,85 +31,124 @@ def deduplicate_training_texts(texts: List[str]) -> Tuple[List[str], int]:
     return unique_texts, duplicates_removed
 
 
+DATASET_PREVIEW_LIMIT = 100
+CSV_CHUNK_SIZE = 10_000
+
+
+def _read_csv_training_texts(
+    file_path: str,
+    encoding: str,
+    max_examples: Optional[int] = None,
+) -> List[str]:
+    """Read CSV text in bounded chunks without constructing a Series per row."""
+    texts: List[str] = []
+    with pd.read_csv(file_path, encoding=encoding, chunksize=CSV_CHUNK_SIZE) as chunks:
+        for frame in chunks:
+            columns = frame.columns
+            for row in frame.itertuples(index=False, name=None):
+                text = _row_to_text(dict(zip(columns, row)))
+                if text:
+                    texts.append(text)
+                    if max_examples is not None and len(texts) >= max_examples:
+                        return texts
+    return texts
+
+
 def load_training_texts(
     file_path: Optional[str] = None,
     hf_dataset_name: Optional[str] = None,
     deduplicate: bool = False,
+    max_examples: Optional[int] = None,
 ) -> Tuple[List[str], str]:
     """
     Load raw training texts from CSV/JSONL/JSON/TXT or a HF dataset.
-    Supports: instruction/input/output, prompt/completion, text column, plain lines.
+    Supports instruction/input/output, prompt/completion, text columns, and plain lines.
+    When set, max_examples limits how many usable source rows are read.
     Returns (list_of_texts, message).
     """
     try:
+        if max_examples is not None:
+            max_examples = int(max_examples)
+            if max_examples < 1:
+                raise ValueError("max_examples must be a positive integer")
+
         texts: List[str] = []
         if hf_dataset_name and hf_dataset_name.strip():
             from datasets import load_dataset
-            ds = load_dataset(hf_dataset_name.strip(), split="train")
-            for row in ds:
-                t = _row_to_text(row)
-                if t:
-                    texts.append(t)
-            if texts:
-                if deduplicate:
-                    before = len(texts)
-                    texts, removed = deduplicate_training_texts(texts)
-                    return texts, f"✅ Loaded {len(texts)} examples from HF dataset '{hf_dataset_name}' (removed {removed} duplicate(s) from {before})."
-                return texts, f"✅ Loaded {len(texts)} examples from HF dataset '{hf_dataset_name}'"
-            return [], f"❌ HF dataset '{hf_dataset_name}' had no usable text"
 
-        if not file_path or not os.path.exists(file_path):
-            return [], f"❌ File not found: {file_path or '(none)'}"
-
-        ext = os.path.splitext(file_path)[1].lower()
-        if ext == ".csv":
-            try:
-                df = pd.read_csv(file_path, encoding="utf-8")
-            except UnicodeDecodeError:
-                df = pd.read_csv(file_path, encoding="latin1")
-            for _, row in df.iterrows():
-                t = _row_to_text(row.to_dict())
-                if t:
-                    texts.append(t)
-        elif ext in (".jsonl", ".json"):
-            records = []
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                if ext == ".jsonl":
-                    for line in f:
-                        line = line.strip()
-                        if line:
-                            try:
-                                records.append(json.loads(line))
-                            except json.JSONDecodeError:
-                                continue
-                else:
-                    data = json.load(f)
-                    if isinstance(data, list):
-                        records = data
-                    elif isinstance(data, dict):
-                        for v in data.values():
-                            if isinstance(v, list):
-                                records = v
-                                break
-                        else:
-                            records = [data]
-            for rec in records:
-                t = _row_to_text(rec if isinstance(rec, dict) else {})
-                if t:
-                    texts.append(t)
-        elif ext == ".txt":
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                texts = [l.strip() for l in f if l.strip()]
+            dataset_options = {"streaming": True} if max_examples is not None else {}
+            dataset = load_dataset(hf_dataset_name.strip(), split="train", **dataset_options)
+            for row in dataset:
+                text = _row_to_text(row)
+                if text:
+                    texts.append(text)
+                    if max_examples is not None and len(texts) >= max_examples:
+                        break
+            if not texts:
+                return [], f"❌ HF dataset '{hf_dataset_name}' had no usable text"
+            source_name = f"HF dataset '{hf_dataset_name}'"
         else:
-            return [], f"❌ Unsupported format {ext} - Use CSV, JSONL, JSON or TXT"
+            if not file_path or not os.path.exists(file_path):
+                return [], f"❌ File not found: {file_path or '(none)'}"
+
+            ext = os.path.splitext(file_path)[1].lower()
+            if ext == ".csv":
+                try:
+                    texts = _read_csv_training_texts(file_path, "utf-8", max_examples)
+                except UnicodeDecodeError:
+                    texts = _read_csv_training_texts(file_path, "latin1", max_examples)
+            elif ext == ".jsonl":
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    for line in source:
+                        if not line.strip():
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        text = _row_to_text(record if isinstance(record, dict) else {})
+                        if text:
+                            texts.append(text)
+                            if max_examples is not None and len(texts) >= max_examples:
+                                break
+            elif ext == ".json":
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    data = json.load(source)
+                if isinstance(data, list):
+                    records = data
+                elif isinstance(data, dict):
+                    records = next((value for value in data.values() if isinstance(value, list)), [data])
+                else:
+                    records = []
+                for record in records:
+                    text = _row_to_text(record if isinstance(record, dict) else {})
+                    if text:
+                        texts.append(text)
+                        if max_examples is not None and len(texts) >= max_examples:
+                            break
+            elif ext == ".txt":
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    for line in source:
+                        text = line.strip()
+                        if text:
+                            texts.append(text)
+                            if max_examples is not None and len(texts) >= max_examples:
+                                break
+            else:
+                return [], f"❌ Unsupported format {ext} - Use CSV, JSONL, JSON or TXT"
+            source_name = os.path.basename(file_path)
 
         if not texts:
             return [], "❌ No usable text found in dataset"
+        limit_note = f" (read limit: {max_examples})" if max_examples is not None else ""
         if deduplicate:
             before = len(texts)
             texts, removed = deduplicate_training_texts(texts)
-            return texts, f"✅ Loaded {len(texts)} training examples from {os.path.basename(file_path)} (removed {removed} duplicate(s) from {before})."
-        return texts, f"✅ Loaded {len(texts)} training examples from {os.path.basename(file_path)}"
+            return texts, (
+                f"✅ Loaded {len(texts)} training examples from {source_name} "
+                f"(removed {removed} duplicate(s) from {before}){limit_note}."
+            )
+        return texts, f"✅ Loaded {len(texts)} training examples from {source_name}{limit_note}"
     except Exception as e:
         return [], f"❌ Error loading dataset: {str(e)[:300]}"
 
@@ -174,7 +214,7 @@ def analyze_dataset_preview(dataframe: Optional[pd.DataFrame], split_ratio: floa
             "warnings": ["Load a dataset to inspect its preview."],
         }
 
-    preview = dataframe.head(100)
+    preview = dataframe.head(DATASET_PREVIEW_LIMIT)
     texts = [
         text
         for row in preview.to_dict(orient="records")
@@ -303,65 +343,84 @@ def get_model_info(model_id: str) -> Dict[str, str]:
     })
 
 def load_dataset_auto(file_path: Optional[str] = None, hf_dataset_name: Optional[str] = None, split_ratio: float = 0.2) -> Tuple[Optional[Any], str]:
-    """Load supported local or Hub data and return a bounded DataFrame preview."""
+    """Load a bounded preview; prefer JSONL over JSON for very large files."""
+    limit = DATASET_PREVIEW_LIMIT
     try:
         if hf_dataset_name and hf_dataset_name.strip():
             try:
+                from itertools import islice
+
                 from datasets import load_dataset
-                ds = load_dataset(hf_dataset_name.strip(), split="train")
-                df = pd.DataFrame(ds[:100])
-                return df, f"Loaded Hub dataset '{hf_dataset_name}' with {len(ds)} rows; preview shows the first {len(df)} rows. Training reads from the selected dataset source."
+
+                dataset = load_dataset(hf_dataset_name.strip(), split="train", streaming=True)
+                rows = list(islice(dataset, limit))
+                df = pd.DataFrame(rows)
+                source_note = f"Streamed up to {len(df)} rows from Hub dataset '{hf_dataset_name}'"
             except Exception as e:
-                return None, f"❌ Failed to load HF dataset: {str(e)[:200]}"
-
-        if not file_path or not os.path.exists(file_path):
-            return None, "⚠️ No dataset file - Upload file or enter HF dataset name. Try sample_data.csv!"
-
-        ext = os.path.splitext(file_path)[1].lower()
-        df = None
-        
-        if ext == ".csv":
-            # Try UTF-8, fallback to latin1 to prevent data loss
-            try:
-                df = pd.read_csv(file_path, encoding='utf-8')
-            except UnicodeDecodeError:
-                df = pd.read_csv(file_path, encoding='latin1')
-        elif ext == ".jsonl":
-            data = []
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                for line in f:
-                    if line.strip():
-                        try:
-                            data.append(json.loads(line))
-                        except json.JSONDecodeError:
-                            continue  # Skip bad lines, preserve good ones
-            df = pd.DataFrame(data)
-        elif ext == ".json":
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                df = pd.DataFrame(data)
-            elif isinstance(data, dict):
-                for v in data.values():
-                    if isinstance(v, list):
-                        df = pd.DataFrame(v)
-                        break
-                if df is None:
-                    df = pd.DataFrame([data])
-        elif ext == ".txt":
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = [l.strip() for l in f if l.strip()]
-            df = pd.DataFrame({"text": lines})
+                return None, f"❌ Failed to stream Hub preview: {str(e)[:200]}"
         else:
-            return None, f"❌ Unsupported {ext} - Use CSV, JSONL, JSON, TXT"
+            if not file_path or not os.path.exists(file_path):
+                return None, "⚠️ No dataset file - Upload file or enter HF dataset name. Try sample_data.csv!"
 
-        if df is None or len(df) == 0:
+            ext = os.path.splitext(file_path)[1].lower()
+            if ext == ".csv":
+                try:
+                    df = pd.read_csv(file_path, encoding="utf-8", nrows=limit)
+                except UnicodeDecodeError:
+                    df = pd.read_csv(file_path, encoding="latin1", nrows=limit)
+                source_note = f"Read up to {len(df)} CSV preview rows"
+            elif ext == ".jsonl":
+                rows = []
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    for line in source:
+                        if not line.strip():
+                            continue
+                        try:
+                            rows.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue
+                        if len(rows) >= limit:
+                            break
+                df = pd.DataFrame(rows)
+                source_note = f"Read up to {len(df)} valid JSONL preview rows"
+            elif ext == ".json":
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    data = json.load(source)
+                if isinstance(data, list):
+                    rows = data[:limit]
+                elif isinstance(data, dict):
+                    rows = next(
+                        (value[:limit] for value in data.values() if isinstance(value, list)),
+                        [data],
+                    )
+                else:
+                    rows = []
+                df = pd.DataFrame(rows)
+                source_note = f"Parsed JSON and selected up to {len(df)} preview rows"
+            elif ext == ".txt":
+                lines = []
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as source:
+                    for line in source:
+                        text = line.strip()
+                        if text:
+                            lines.append(text)
+                        if len(lines) >= limit:
+                            break
+                df = pd.DataFrame({"text": lines})
+                source_note = f"Read up to {len(df)} non-empty text preview lines"
+            else:
+                return None, f"❌ Unsupported {ext} - Use CSV, JSONL, JSON, TXT"
+
+        if df is None or df.empty:
             return None, "❌ Dataset empty - Check file"
 
-        preview_rows = min(len(df), 100)
-        msg = f"Loaded {len(df)} rows and {len(df.columns)} columns | Columns: {', '.join(df.columns[:5])} | Showing the first {preview_rows} rows."
-        preview = df.head(100)
-        return preview, msg
+        columns = ", ".join(str(column) for column in df.columns[:5])
+        extra = " Training reads from the selected source." if hf_dataset_name else ""
+        message = (
+            f"{source_note}; showing at most {limit} rows across {len(df.columns)} columns"
+            f" | Columns: {columns}.{extra}"
+        )
+        return df.head(limit), message
 
     except Exception as e:
         return None, f"❌ Error loading dataset: {str(e)[:300]} - Try sample_data.csv"

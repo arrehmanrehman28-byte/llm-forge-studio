@@ -2,12 +2,12 @@
 LLM Forge - Tuner Module - REAL Optuna Tuning
 Runs actual (short) training trials to find the best hyperparameters.
 """
-import time
-import random
-import math
-import threading
+import os
 import queue
-from typing import Dict, List, Generator
+import random
+import threading
+import time
+from typing import Dict, Generator, List
 
 try:
     from .trainer import _detect_target_modules
@@ -29,23 +29,30 @@ def _training_args(**kwargs) -> Dict:
     return TrainingArguments(**filtered)
 
 
-def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str) -> Dict:
+def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str, texts=None) -> Dict:
     """Run one short LoRA trial and report measured train/validation loss."""
-    import os
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer, DataCollatorForLanguageModeling, Trainer
 
     model_id = base_config.get("model_id", "Qwen/Qwen2-0.5B-Instruct")
-    deduplicate = bool(base_config.get("deduplicate", False))
-    if dataset_path and os.path.isfile(dataset_path):
-        texts, _ = load_training_texts(file_path=dataset_path, deduplicate=deduplicate)
-    else:
-        texts, _ = load_training_texts(hf_dataset_name=dataset_path, deduplicate=deduplicate)
+    if texts is None:
+        deduplicate = bool(base_config.get("deduplicate", False))
+        if dataset_path and os.path.isfile(dataset_path):
+            texts, _ = load_training_texts(
+                file_path=dataset_path,
+                deduplicate=deduplicate,
+                max_examples=256,
+            )
+        else:
+            texts, _ = load_training_texts(
+                hf_dataset_name=dataset_path,
+                deduplicate=deduplicate,
+                max_examples=256,
+            )
     if not texts:
         raise RuntimeError("The tuning dataset did not contain usable text.")
-    texts = texts[:256]
 
     tokenizer = AutoTokenizer.from_pretrained(model_id)
     if tokenizer.pad_token is None:
@@ -54,7 +61,7 @@ def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str) -> Dict
         else:
             tokenizer.pad_token = tokenizer.eos_token
 
-    raw = Dataset.from_list([{"text": text} for text in texts])
+    raw = Dataset.from_dict({"text": texts})
     validation_split = min(max(float(base_config.get("validation_split", 0.1)), 0.0), 0.5)
     train_raw, eval_raw = raw, None
     if len(raw) >= 2 and validation_split > 0:
@@ -141,6 +148,22 @@ def run_tuning_real(search_space: Dict, n_trials: int, base_config: Dict = None,
         yield from _simulate_tuning(search_space, n_trials)
         return
 
+    deduplicate = bool(base_config.get("deduplicate", False))
+    if os.path.isfile(dataset_path):
+        texts, data_message = load_training_texts(
+            file_path=dataset_path,
+            deduplicate=deduplicate,
+            max_examples=256,
+        )
+    else:
+        texts, data_message = load_training_texts(
+            hf_dataset_name=dataset_path,
+            deduplicate=deduplicate,
+            max_examples=256,
+        )
+    if not texts:
+        raise RuntimeError(data_message or "The tuning dataset did not contain usable text.")
+
     trials = []
     best_loss = float("inf")
     best_params: Dict = {}
@@ -155,7 +178,7 @@ def run_tuning_real(search_space: Dict, n_trials: int, base_config: Dict = None,
             params['batch_size'] = trial.suggest_categorical('batch_size', [1, 2, 4, 8])
         if search_space.get('tune_epochs'):
             params['epochs'] = trial.suggest_categorical('epochs', [1, 2])
-        measured = _real_trial_loss(params, base_config, dataset_path)
+        measured = _real_trial_loss(params, base_config, dataset_path, texts=texts)
         trial.set_user_attr("train_loss", measured["train_loss"])
         trial.set_user_attr("val_loss", measured["val_loss"])
         trial.set_user_attr("objective_source", "validation" if measured["val_loss"] is not None else "training")

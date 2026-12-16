@@ -139,7 +139,7 @@ class _ProgressPump:
 
         validation_split = float(config.get("validation_split", 0.1))
         validation_split = min(max(validation_split, 0.0), 0.5)
-        data = Dataset.from_list([{"text": text} for text in texts])
+        data = Dataset.from_dict({"text": texts})
         train_data, eval_data = data, None
         if len(data) >= 2 and validation_split > 0:
             split = data.train_test_split(test_size=validation_split, seed=42)

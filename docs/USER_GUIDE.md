@@ -77,7 +77,7 @@ For **Batch prompt evaluation**, upload a CSV with a `prompt`, `text`, `input`, 
 
 ## 5. Hyperparameter search
 
-The **Hyperparameter search** tab runs short LoRA training trials with Optuna when the optional ML runtime is installed. The objective is based on validation loss when a held-out split is available; otherwise, it uses training loss. Search results are starting points, not guarantees—run and evaluate the chosen settings separately.
+The **Hyperparameter search** tab runs short LoRA training trials with Optuna when the optional ML runtime is installed. Each trial processes at most the first 256 usable examples; CSV, JSONL, TXT, and Hub inputs are read incrementally for this bounded sample, while a single-document JSON file must still be parsed in full. The objective is based on validation loss when a held-out split is available; otherwise, it uses training loss. Search results are starting points, not guarantees—run and evaluate the chosen settings separately.
 
 If Optuna is missing, the tab can show clearly labelled random demo placeholders. If a real trial fails, the error is shown rather than silently replaced with random results.
 
