@@ -80,3 +80,8 @@ temp/
 *.tmp
 *.temp
 !colab.ipynb
+
+pc-agent/.env
+pc-agent/config.yaml
+pc-agent/workspace/
+pc-agent/agent-audit.jsonl

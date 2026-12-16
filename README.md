@@ -1,3 +1,5 @@
+**Local PC control:** See the standalone [Forge PC Agent](pc-agent/README.md) for the keyless Ollama agent, safety model, and offline demo.
+
 # ⚡ LLM Forge Studio
 
 ### The No-Code, Python-Friendly, Highly Efficient LLM Factory
