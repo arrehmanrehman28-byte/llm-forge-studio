@@ -1,32 +1,24 @@
 # Code of Conduct
 
-## Our Pledge
+LLM Forge Studio aims to be a welcoming, constructive community for people with different backgrounds, identities, and levels of experience.
 
-We pledge to make participation in our project a harassment-free experience for everyone, regardless of age, body size, disability, ethnicity, gender identity, level of experience, nationality, personal appearance, race, religion, or sexual identity.
+## Expected behavior
 
-## Our Standards
+- Be respectful and considerate in discussions and reviews.
+- Give and receive constructive feedback in good faith.
+- Focus criticism on ideas and work, not on people.
+- Respect others' privacy; do not publish personal information without permission.
 
-Examples of behavior that contributes to positive environment:
-- Using welcoming and inclusive language
-- Being respectful of differing viewpoints
-- Gracefully accepting constructive criticism
-- Focusing on what is best for community
-- Showing empathy towards others
+## Unacceptable behavior
 
-Examples of unacceptable behavior:
-- Trolling, insulting, derogatory comments
-- Public or private harassment
-- Publishing others' private info without permission
-- Other conduct inappropriate in professional setting
+Harassment, discriminatory language, personal attacks, threats, doxxing, and other conduct that makes participation unsafe or hostile are not acceptable in project spaces.
 
-## Enforcement
+## Reporting and enforcement
 
-Instances of abusive behavior may be reported by opening an issue or contacting maintainers. All complaints will be reviewed and investigated promptly.
+To report a concern, contact the repository owner through the [GitHub profile](https://github.com/arrehmanrehman28-byte) and request a private channel. Do not include sensitive details in a public issue.
+
+Project maintainers may edit or remove content and may restrict participation when necessary to keep project spaces safe. Reports will be handled with discretion where possible; no fixed response time is promised.
 
 ## Attribution
 
-This Code of Conduct is adapted from Contributor Covenant v2.0.
-
-## Enforcement
-
-Project maintainers have right to remove, edit, or reject comments, commits, code, issues that are not aligned to Code of Conduct.
+This policy is informed by the principles of the [Contributor Covenant](https://www.contributor-covenant.org/).

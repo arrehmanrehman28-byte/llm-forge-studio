@@ -5,13 +5,14 @@ services:
     build: .
     command: python backend/server.py
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./checkpoints:/app/checkpoints
       - ./exports:/app/exports
       - ./scratch_models:/app/scratch_models
     environment:
       - PYTHONUNBUFFERED=1
+      - LLM_FORGE_API_HOST=0.0.0.0
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/"]
@@ -23,7 +24,7 @@ services:
     build: .
     command: python app.py
     ports:
-      - "7860:7860"
+      - "127.0.0.1:7860:7860"
     volumes:
       - ./checkpoints:/app/checkpoints
       - ./exports:/app/exports
@@ -31,9 +32,16 @@ services:
       - ./sample_data.csv:/app/sample_data.csv
     depends_on:
       - llm-forge-api
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
     environment:
       - PYTHONUNBUFFERED=1
       - API_URL=http://llm-forge-api:8000
+      - GRADIO_SERVER_NAME=0.0.0.0
     restart: unless-stopped
 
   # Optional: Ollama for testing exports

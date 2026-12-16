@@ -1,26 +1,22 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
-title: '[FEATURE] '
+about: Propose a focused improvement
 labels: enhancement
 assignees: ''
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+## Problem or use case
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
+What are you trying to accomplish, and what currently gets in the way?
 
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
+## Proposed change
 
-**Use case**
-How would you use this feature? Example: "I want to train a 7B model on my Urdu dataset..."
+Describe the behavior you would like. Keep the request focused where possible.
 
-**Additional context**
-Add any other context or screenshots about the feature request here.
+## Alternatives considered
 
-**Would you like to contribute?**
-- [ ] Yes, I'd like to implement this feature
-- [ ] No, just suggesting
+What workarounds or other approaches have you considered?
+
+## Additional context
+
+Add examples or screenshots if they help explain the request. Do not attach private datasets or credentials.

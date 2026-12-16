@@ -1,171 +1,129 @@
-# 📖 LLM Forge Studio - User Guide
+# LLM Forge Studio — User Guide
 
-## 🎯 3-Minute Quick Start
+This guide covers the two model-building paths in the Gradio interface: fine-tuning an existing causal language model, and experimenting with a small model initialized from random weights.
 
-### For Complete Beginners (No Code!)
+## 1. Install and launch
 
-1. **Open App**: Go to `http://localhost:7860` after running `python app.py`
+Install the lightweight app dependencies and launch the UI:
 
-2. **Choose Mode**:
-   - **Fine-Tuning** (Maker tab): You have existing model, want to customize it - FAST
-   - **From Scratch** (From Scratch tab): You want brand new LLM from zero - CUSTOM
-
-3. **Fine-Tuning Flow** (Recommended for beginners):
-   - **Maker**: Select `Qwen2-0.5B-Instruct` (fastest, works on CPU)
-   - **Data**: Upload CSV with `text` column or `instruction,input,output` - Or use sample_data.csv
-   - **Train**: Click `START TRAINING` - Watch loss go down
-   - **Test**: Chat with your model
-   - **Export**: Click `GGUF Q4_K_M + Ollama` → Download → Run with Ollama
-
-4. **From Scratch Flow** (Advanced):
-   - **Data**: Upload large TXT file (10k+ lines)
-   - **From Scratch**: Name `my-llm`, Arch `tiny-10M`, Vocab 16000, Check `Train Tokenizer`
-   - **Train**: Click `START FROM SCRATCH` - Watch tokenizer + model training
-   - **Test & Export**: Same as above
-
-## 📊 Data Format Guide
-
-### CSV Formats Supported:
-
-**Format 1: Simple Text (for pre-training)**
-```csv
-text
-"Hello world, this is my data"
-"Second line of training data"
-```
-
-**Format 2: Instruction Tuning (for chatbots)**
-```csv
-instruction,input,output
-"Explain QLoRA","What is QLoRA?","QLoRA is..."
-"Write code","Sort list","def sort_list(arr):..."
-```
-
-**Format 3: Prompt/Completion**
-```csv
-prompt,completion
-"What is AI?","AI is artificial intelligence..."
-```
-
-**Format 4: JSONL**
-```jsonl
-{"text": "Your training text here"}
-{"instruction": "Explain", "output": "Explanation"}
-```
-
-### Tips:
-- **From Scratch**: Needs 10k+ lines, TXT or CSV with text column
-- **Fine-Tuning**: Works with 100+ examples
-- Use UTF-8 encoding
-- No empty rows
-
-## ⚙️ Understanding Settings
-
-### LoRA / QLoRA (Fine-Tuning)
-- **LoRA Rank (r)**: Higher = More learning capacity but more VRAM. Start with 16.
-- **QLoRA 4-bit**: Enable to train 7B models on 8GB VRAM - Always enable!
-- **Alpha**: Usually 2x rank (rank 16 → alpha 32)
-
-### Training Hyperparameters
-- **Epochs**: How many times model sees data. 1-3 for fine-tuning, 1 for from-scratch demo.
-- **Batch Size**: How many examples at once. Lower if OOM.
-- **Grad Accum**: Effective batch = Batch × Accum. Use 4 to simulate larger batch.
-- **LR**: Learning rate. 2e-4 for fine-tuning, 3e-4 for from-scratch.
-- **Mixed Precision**: fp16 (fast, NVIDIA) or bf16 (new GPUs) - Saves VRAM
-- **Flash Attention**: 2x faster, 50% less VRAM - Always enable if available
-
-### From Scratch Architecture
-- **tiny-10M**: 4 layers, 256 hidden - For testing, trains on CPU in minutes
-- **small-50M**: 8 layers, 512 hidden - Good for small chatbots
-- **base-124M**: 12 layers, 768 hidden - GPT-2 size, needs GPU
-- **custom**: Define your own - For research
-
-## 🧪 Testing Your Model
-
-### Chat Playground
-- **Temperature**: 0.1 = Focused, deterministic | 1.0+ = Creative, random
-- **Top-P**: 0.9 = Balanced | 1.0 = All tokens considered
-- **Max Tokens**: How long response should be
-- **Model Type**: Compare Base vs Fine-Tuned vs From Scratch
-
-### Batch Testing
-Upload CSV with `prompt` column → Get responses for all → See metrics
-
-### Metrics Explained
-- **Perplexity**: Lower = Better (how surprised model is). <20 good.
-- **ROUGE**: For summarization, higher = better
-- **BLEU**: For translation, higher = better
-- **Tokens/sec**: Speed - Higher = Faster inference
-
-## 📤 Export Guide
-
-### Which Format to Choose?
-
-| Format | Size | Use Case | Quality |
-|--------|------|----------|---------|
-| SafeTensors | 2.1GB | HuggingFace, Python | Full |
-| GGUF Q4_K_M | 0.6GB | Ollama, LM Studio, Mobile | Good (Recommended) |
-| GGUF Q8_0 | 1.1GB | Ollama, Higher quality | Better |
-| GGUF F16 | 2.1GB | Full quality | Best |
-| ONNX | 1.9GB | CPU inference, FastAPI | Full |
-| Ollama Modelfile | 2KB | Ollama | - |
-
-**Recommendation**: Export `GGUF Q4_K_M + Ollama Modelfile` for best size/quality.
-
-### How to Use Exports
-
-**Ollama (Easiest):**
 ```bash
-# After export, you get model.gguf + Modelfile
-ollama create my-custom-model -f ./exports/Modelfile
-ollama run my-custom-model "Hello, how are you?"
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\\Scripts\\activate
+python -m pip install -r requirements.txt
+python app.py
 ```
 
-**Python:**
-```python
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from peft import PeftModel
+Open `http://localhost:7860`. To enable real model training and inference, install a PyTorch build for your platform and then the optional libraries:
 
-model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2-0.5B-Instruct")
-model = PeftModel.from_pretrained(model, "./checkpoints")
-model = model.merge_and_unload()
-model.save_pretrained("./final-model")
-```
-
-**HuggingFace Hub:**
 ```bash
-# In Export tab, check "Push to Hub" and enter username/model-name
-# Or use code:
-from huggingface_hub import HfApi
-api = HfApi()
-api.upload_folder(folder_path="./exports/final-model", repo_id="username/my-model")
+make install-cpu                   # CPU PyTorch; training can be slow
+# or, on a supported NVIDIA system:
+make install-gpu
 ```
 
-## ❓ FAQ
+If you install PyTorch yourself, run `python -m pip install -r requirements-training.txt` afterwards. QLoRA and the 8-bit optimizers require compatible CUDA hardware and optional libraries; a CPU install supports LoRA with `adamw_torch`. Missing training dependencies produce a clear error rather than a fake successful run.
 
-**Q: Do I need GPU?**
-A: No! Tiny models (360M, 0.5B, 10M scratch) train on CPU. GPU makes it faster. QLoRA allows 7B on 8GB VRAM.
+**Strict local-only mode is on by default.** Use a local model folder or a model already in the Hugging Face cache, and upload a local dataset file. This mode blocks Hub dataset access, model downloads, Hub uploads, and automatic `llama.cpp` cloning; Gradio and Hugging Face telemetry are disabled. If you need to acquire weights, turn local-only mode off intentionally, obtain the model, then restore local-only mode before training. Training and inference run on the machine hosting the app. This is an application-level boundary, not a firewall or an offline installer: dependency installation and other host processes are outside it. Colab is hosted by Google; on Colab, “local” means the remote VM, not your PC. Do not expose a public share link for sensitive data.
 
-**Q: Fine-tuning vs From Scratch?**
-A: Fine-tuning = Customize existing model (fast, little data). From Scratch = New model from zero (slow, lots of data, 100% custom).
+The API is optional. Start it in a second terminal with `python backend/server.py`; it binds to loopback by default and its interactive docs are at `http://localhost:8000/docs`. The API has no authentication by default. Do not change `LLM_FORGE_API_HOST` to a network-facing address unless you intentionally want other devices to reach it and have secured that access.
 
-**Q: How much data?**
-A: Fine-tuning: 100+ examples. From Scratch: 10k+ lines minimum, 1M+ for good model.
+## 2. Fine-tune an existing model
 
-**Q: My training is slow?**
-A: Enable QLoRA, Flash Attention, use smaller model (Qwen 0.5B), reduce batch size, use fp16.
+### Select a base model
 
-**Q: OOM Error?**
-A: Reduce batch size to 1, enable QLoRA 4-bit, gradient checkpointing, use smaller model.
+Open **Base model** and select a catalog entry or choose **Custom model ID or local folder**. Enter a repository ID such as `organization/model-name` only when you deliberately allow Hub access, or a local folder such as `./models/my-model` for a fully local workflow. With strict local-only mode on, weights must already be present in that folder or in this machine's Hugging Face cache; a cache miss is reported instead of downloaded. To stage a model before an offline run, you can deliberately download it once in your own environment, for example with `huggingface_hub.snapshot_download(repo_id="organization/model-name")`, then use the returned local directory or the cached repository ID. Check model size before downloading. The app currently trains causal language models. Review the model card separately for supported architecture, license, hardware requirements, and gated access. For gated repositories, authenticate the server environment with Hugging Face only when you intentionally allow online access; never place a token in the UI or source code.
 
-**Q: Can I train Llama 3 70B?**
-A: With QLoRA on 24GB VRAM, yes! But slow. Use 0.5B for testing, then scale.
+### Load a dataset
 
-## 🆘 Need Help?
+Open **Dataset** and upload a local file. This is the supported source while strict local-only mode is on. To use a Hub dataset, deliberately turn local-only mode off at the top of the page, then enter its ID; if both sources are supplied, the local file takes precedence. The preview shows representative rows; the selected source is used for training.
 
-- Check logs in Train tab
-- See Python code in accordion - Run locally for more control
-- Open GitHub issue with logs
-- Join Discord (coming soon)
+Supported formats and common fields:
 
-Happy LLM building! 🚀
+| Data shape | Recognized fields |
+|---|---|
+| Plain text | `text`, or one text line per TXT row |
+| Instruction examples | `instruction`, optional `input`, and `output` |
+| Prompt/completion | `prompt` and `completion` |
+| Question/answer | `question` and `answer` |
+| Files / optional online data | CSV, JSONL, JSON, or TXT locally; a Hugging Face dataset ID only when local-only mode is disabled |
+
+The validation slider controls the held-out split when the dataset has enough examples. After loading, the **Dataset quality snapshot** profiles up to the first 100 preview rows: it reports usable/blank examples, duplicate text, recognized field mapping, approximate word lengths, and an estimated preview split. These are not tokenizer counts or a full-dataset audit. The **Remove duplicate examples before training** option drops examples that match after case and whitespace normalization across fine-tuning, hyperparameter trials, and scratch runs; it is opt-in. Use clean, representative examples and keep a separate copy of your source data. The repository's `sample_data.csv` is only for checking the workflow; it is not suitable evidence of model quality.
+
+Dataset previews display up to 100 rows. CSV, JSONL, and TXT previews read incrementally; Hub previews require local-only mode to be disabled. A single-document JSON file must be parsed in full to preview it, so use JSONL for very large files when possible. Training still keeps selected text examples in memory.
+
+For a simpler first run, click **Apply beginner setup** after loading the dataset. It fills the form using the currently selected base model, LoRA, one epoch, batch size 1, and a 512-token limit. It does not start training; review the settings, model requirements, and data rights before clicking **Start training**.
+
+### Configure and run training
+
+In **Train & fine-tune**, choose one of:
+
+- **LoRA adapters** — updates adapter weights while freezing the base model; a common starting point.
+- **QLoRA 4-bit** — loads quantized base weights to reduce memory use; requires a compatible CUDA setup and bitsandbytes.
+- **Full fine-tuning** — updates all model weights and may need substantially more memory.
+
+Set epochs, per-device batch size, learning rate, validation split, and maximum sequence length. Advanced options include LoRA rank/alpha/dropout, DoRA, rank-stabilized LoRA, packing, precision, optimizer, gradient checkpointing, Flash Attention 2, and NEFTune. Optional early stopping can stop after a chosen number of evaluation epochs without validation-loss improvement. When a validation split is available, the Trainer restores the checkpoint with the best validation loss before saving the final model, even if early stopping is off. A requested option can still fail if the installed library, model architecture, or hardware does not support it.
+
+Click **Start training run** and follow the log. The curve and summary use metrics reported by the Trainer; validation values appear only when a validation split is available. GPU memory is informational and does not guarantee that a particular configuration fits.
+
+A completed run writes checkpoint files and JSON run records under `checkpoints/`. A failed run is not recorded as a completed model. Training can take a long time, and even falling loss does not prove the model is useful.
+
+## 3. Create a model from scratch
+
+Open **From scratch** to initialize a small GPT-2-style model from random weights. Choose a size preset or set custom dimensions, select a tokenizer algorithm, load a local dataset in the **Dataset** tab, and start the run. If you turn off **Train tokenizer from this corpus**, the GPT-2 tokenizer must already be local/cached in strict local-only mode; it will not be downloaded automatically.
+
+This is an experimental educational/research workflow. A randomly initialized model does not inherit the broad capabilities of a pretrained model. Small or narrow datasets are not enough to create a production foundation model. Real runs save under `scratch_models/`; when the optional runtime is unavailable, any fallback is labelled as simulation and does not save a model.
+
+## 4. Evaluation and Playground
+
+The **Evaluation** tab shows the latest completed run's recorded loss history and metadata. Use separate held-out examples for meaningful evaluation. Check task accuracy, factuality, formatting, safety, and failure cases manually; training loss and perplexity alone are not quality scores.
+
+In **Playground**, choose the base model, fine-tuned checkpoint, or from-scratch model and test representative prompts. Fine-tuned adapters use their saved base-model metadata where available. In strict local-only mode, missing runtime, weights, or checkpoints produce an unavailable warning instead of a download or a fake answer. If you deliberately disable local-only mode and the ML runtime is missing, output is an explicitly labelled demo placeholder.
+
+For **Batch prompt evaluation**, upload a CSV with a `prompt`, `text`, `input`, `question`, or `instruction` column. The result includes response mode and measured elapsed time. Strict local-only mode marks missing-runtime/model rows as unavailable and does not substitute demo answers. Demo output is possible only after explicitly disabling local-only mode and should not be treated as a model evaluation.
+
+## 5. Hyperparameter search
+
+The **Hyperparameter search** tab runs short LoRA training trials with Optuna when the optional ML runtime is installed. A search loads up to the first 256 usable examples once and reuses that sample across its trials. CSV, JSONL, and TXT inputs are read incrementally for this bounded sample; Hub input is available only when local-only mode is disabled. A single-document JSON file must still be parsed in full. The objective is based on validation loss when a held-out split is available; otherwise, it uses training loss. Search results are starting points, not guarantees—run and evaluate the chosen settings separately.
+
+If Optuna is missing, the tab can show clearly labelled random demo placeholders. If a real trial fails, the error is shown rather than silently replaced with random results.
+
+## 6. Export a checkpoint
+
+Open **Export** after a real checkpoint has been saved. Available formats include SafeTensors, PyTorch weights, GGUF F16/Q4/Q8, ONNX, and an Ollama Modelfile.
+
+- GGUF conversion uses a local `llama.cpp` checkout (`./llama.cpp` or the directory set in `LLAMA_CPP_DIR`). Strict local-only mode will not clone it. Q4/Q8 also require a built `llama-quantize` executable; configure `LLAMA_CPP_QUANTIZE` if it is not found in a standard build location. F16 conversion does not perform quantization.
+- ONNX conversion requires the relevant Optimum/ONNX dependencies.
+- The Ollama Modelfile requires an available GGUF artifact.
+- Hub upload is disabled in strict local-only mode. If you turn that mode off and explicitly enable publishing, upload requires `HF_TOKEN`, a valid repository ID, publishing permission, and compliance with the model's license.
+
+Check the export log and artifact list. A failed or unavailable conversion should not be treated as a completed export. Output sizes and compatibility depend on the model and target format.
+
+## 7. API
+
+Start the API with:
+
+```bash
+python backend/server.py
+```
+
+Useful routes include `/api/status`, `/api/models`, `/api/generate`, `/api/batch`, `/api/export`, and `/docs`. API requests default to `local_only: true`; set it to `false` only for an explicit online download/publish workflow. A simple request:
+
+```bash
+curl -X POST http://localhost:8000/api/generate \\
+  -H 'Content-Type: application/json' \\
+  -d '{"prompt":"Summarize this paragraph.","temperature":0.7,"max_tokens":120}'
+```
+
+With strict local-only mode enabled (the default), the API returns an unavailable warning if PyTorch/Transformers or the selected local weights are missing; it does not substitute a placeholder answer. A clearly labelled demo placeholder is possible only when you explicitly set `local_only` to `false`. Token usage fields are whitespace-based estimates, not counts from the model tokenizer.
+
+## Troubleshooting
+
+- **Training runtime missing:** install a platform-appropriate PyTorch package and `requirements-training.txt`.
+- **Out of memory:** reduce the model size, maximum sequence length, or batch size; use gradient accumulation, LoRA, and a supported quantized setup where appropriate. These adjustments do not guarantee a successful run.
+- **Local model/cache miss:** select a valid local model folder or deliberately turn local-only mode off to retrieve permitted weights; check available disk space and the model's license.
+- **Gated/private model:** only when online access is intentionally enabled, authenticate the server with Hugging Face and confirm access in the model card.
+- **Dataset load error:** verify the file format, column names, and encoding; Hub dataset IDs require local-only mode to be disabled and appropriate access.
+- **QLoRA / 8-bit optimizer error:** confirm CUDA availability, supported GPU/software versions, and bitsandbytes installation; use CPU LoRA with `adamw_torch` otherwise.
+- **GGUF Q4/Q8 unavailable:** build llama.cpp and set `LLAMA_CPP_QUANTIZE` to the `llama-quantize` binary, or export GGUF F16.
+
+For development checks, run `python -m py_compile app.py backend/*.py`, `python -m pytest -q`, `python -m pip check`, and `git diff --check`.

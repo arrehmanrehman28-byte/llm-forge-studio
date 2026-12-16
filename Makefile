@@ -1,89 +1,114 @@
-# LLM Forge Studio - Makefile - Professional GitHub + Colab
-.PHONY: help install install-cpu install-gpu run run-api run-ui train test export clean docker colab lint format check
+# LLM Forge Studio developer and training targets.
+SHELL := /bin/bash
+.SHELLFLAGS := -e -c
+.ONESHELL:
+.PHONY: help install install-cpu install-gpu install-dev run run-api run-ui train test export clean docker docker-run colab lint format check
 
-help:  ## Show this help
+help:  ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-install:  ## Install for CPU (Colab-friendly)
-	pip install -q gradio==4.44.1 huggingface_hub==0.25.2 fastapi uvicorn pandas plotly python-multipart
-	pip install -q transformers peft trl accelerate datasets optuna safetensors
-	pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-	@echo "✅ Installed CPU version - For Colab, use make install-gpu"
+install: install-cpu  ## Install a CPU training environment
 
-install-gpu:  ## Install for GPU (Local with CUDA)
-	pip install -q gradio==4.44.1 huggingface_hub==0.25.2 fastapi uvicorn pandas plotly python-multipart
-	pip install -q transformers peft trl accelerate datasets optuna safetensors
-	pip install -q torch --index-url https://download.pytorch.org/whl/cu121
-	@echo "✅ Installed GPU version - Ready for efficient training!"
+install-cpu:  ## Install runtime, CPU PyTorch, and optional ML dependencies
+	python -m pip install --upgrade pip
+	python -m pip install -r requirements.txt
+	python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+	python -m pip install -r requirements-training.txt
 
-install-dev:  ## Install dev dependencies
-	pip install -q black ruff pytest mypy
-	@echo "✅ Dev tools installed"
+install-gpu:  ## Install runtime, CUDA 12.1 PyTorch, and optional ML dependencies
+	python -m pip install --upgrade pip
+	python -m pip install -r requirements.txt
+	python -m pip install torch --index-url https://download.pytorch.org/whl/cu121
+	python -m pip install -r requirements-training.txt bitsandbytes
 
-run:  ## Run both API and UI (Local)
-	@echo "🚀 Starting LLM Forge Studio..."
+install-dev:  ## Install the app and development tools in editable mode
+	python -m pip install -e ".[dev]"
+
+run:  ## Run API and UI in separate processes
 	@echo "API: http://localhost:8000/docs"
-	@echo "UI: http://localhost:7860"
+	@echo "UI:  http://localhost:7860"
 	@python backend/server.py & python app.py
 
 run-api:  ## Run FastAPI only
 	python backend/server.py
 
-run-ui:  ## Run Gradio UI only
+run-ui:  ## Run Gradio only
 	python app.py
 
-train:  ## Quick train test (efficient, minimal data loss)
-	@echo "🧪 Testing efficient training..."
-	python -c "from backend.trainer import train_model; from backend.efficiency import calculate_efficiency_gains; c={'model_id':'Qwen/Qwen2-0.5B-Instruct','epochs':1,'batch_size':4,'lr':2e-4,'lora_r':16,'use_lora':True,'use_qlora':True,'dora':True,'neftune':True,'packing':True}; print(calculate_efficiency_gains(c)); list(train_model(c, 'sample_data.csv')); print('✅ Train OK')"
+train:  ## Run a real one-epoch LoRA smoke run using the locally cached model
+	python - <<-'PY'
+	from backend.trainer import train_model
+	import os
+	config = {
+	    "model_id": os.environ.get("MODEL_ID", "HuggingFaceTB/SmolLM2-360M"),
+	    "epochs": 1,
+	    "batch_size": 1,
+	    "grad_accum": 1,
+	    "lr": 2e-4,
+	    "lora_r": 8,
+	    "use_lora": True,
+	    "use_qlora": False,
+	    "precision": "auto",
+	    "optimizer": "adamw_torch",
+	    "max_seq_len": 256,
+	    "validation_split": 0.1,
+	    "local_only": True,
+	}
+	updates = list(train_model(config, "sample_data.csv"))
+	errors = [update["error"] for update in updates if update.get("error")]
+	if errors:
+	    raise SystemExit("Training failed: " + "; ".join(errors))
+	if not any(update.get("finished") for update in updates):
+	    raise SystemExit("Training did not report completion")
+	print("Real training smoke run completed.")
+	PY
 
-test:  ## Test imports and API
-	python -m py_compile app.py backend/*.py
-	python -c "import gradio; print(f'Gradio {gradio.__version__} OK')"
-	python -c "from backend.server import app; print('FastAPI OK')"
-	@echo "✅ All tests passed!"
+test:  ## Run compilation and lightweight UI/API smoke tests
+	python -m py_compile app.py desktop_launcher.py backend/*.py examples/*.py tests/*.py
+	python -m pytest -q
 
-export:  ## Test export
-	python -c "from backend.exporter import export_model; print(export_model({'formats':['safetensors','gguf_q4','ollama']}))"
+export:  ## Export SafeTensors from the latest completed checkpoint
+	python - <<-'PY'
+	import json
+	import os
+	from backend.exporter import export_model
+	info_path = "./checkpoints/final_info.json"
+	if not os.path.isfile(info_path):
+	    raise SystemExit("Train a model before exporting; no completed run was found.")
+	with open(info_path, encoding="utf-8") as file:
+	    info = json.load(file)
+	result = export_model(
+	    {"formats": ["safetensors"]},
+	    checkpoint_path=info.get("checkpoint_path", "./checkpoints"),
+	    base_model_id=info.get("model_id", "Qwen/Qwen2-0.5B-Instruct"),
+	)
+	print("\n".join(result.get("logs", [])))
+	if any(str(row.get("status", "")).startswith("❌") for row in result.get("results", [])):
+	    raise SystemExit("Export failed; review the log above.")
+	PY
 
-clean:  ## Clean checkpoints, exports, cache
+clean:  ## Remove generated checkpoints, exports, and caches
 	rm -rf checkpoints/* exports/* scratch_models/* __pycache__ backend/__pycache__ .gradio/
 	mkdir -p checkpoints exports scratch_models
-	@echo "✅ Cleaned"
 
-docker:  ## Build Docker image
+docker:  ## Build the Docker image
 	docker build -t llm-forge-studio:latest .
-	@echo "✅ Docker built - Run: docker-compose up"
 
-docker-run:  ## Run Docker Compose
-	docker-compose up --build
+docker-run:  ## Start the Docker Compose services
+	docker compose up --build
 
-colab:  ## Colab setup info
-	@echo "🔥 Colab Setup:"
-	@echo "1. Open https://colab.research.google.com/github/yourusername/llm-forge-studio/blob/main/colab.ipynb"
-	@echo "2. Runtime → Change runtime → T4 GPU"
-	@echo "3. Run all cells → Click Gradio public link"
-	@echo "4. Efficiency: 1.7GB VRAM, 93% saved, +6% quality, 0% data loss"
+colab:  ## Print the Colab notebook link
+	@echo "Open colab.ipynb in Google Colab and run its setup and launch cells."
 
-lint:  ## Lint with black & ruff
-	black --check app.py backend/ || echo "Run make format to fix"
-	ruff check app.py backend/ || true
+lint:  ## Run syntax and whitespace checks
+	python -m py_compile app.py desktop_launcher.py backend/*.py examples/*.py tests/*.py
+	git diff --check
 
-format:  ## Format code with black
-	black app.py backend/ examples/
-	@echo "✅ Formatted"
+format:  ## Format the Python sources
+	black app.py backend/ tests/
 
-check:  ## Full check - lint, test, train
-	make lint
-	make test
-	make train
-	@echo "✅ All checks passed - Ready for GitHub!"
-
-github-init:  ## Init git repo for GitHub
-	git init
-	git add .
-	git commit -m "feat: LLM Forge Studio v1.0 - Ultra efficient, minimal data loss, Colab ready"
-	@echo "✅ Git inited - Now: git remote add origin <your-repo> && git push -u origin main"
-
-results:  ## Show latest results
-	@cat checkpoints/results.json 2>/dev/null || echo "No results yet - Run make train"
-	@cat checkpoints/final_info.json 2>/dev/null | head -20 || true
+check:  ## Run static compilation, tests, dependency check, and diff check
+	python -m py_compile app.py desktop_launcher.py backend/*.py examples/*.py tests/*.py
+	python -m pytest -q
+	python -m pip check
+	git diff --check

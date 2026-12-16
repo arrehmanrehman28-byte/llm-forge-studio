@@ -1,41 +1,25 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+The latest published release is [v1.0.0](https://github.com/arrehmanrehman28-byte/llm-forge-studio/releases/tag/v1.0.0). The project does not promise a fixed support window or security backports for any particular release. Please include the version or commit you are using when reporting a security issue. Fixes may land on the active development branch and be included in a future release.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-We take security seriously. If you discover security vulnerability:
+Please do **not** publish exploit details, credentials, private datasets, or proof-of-concept payloads in a public issue.
 
-1. **DO NOT** open public issue
-2. Email maintainers directly or use GitHub private vulnerability reporting
-3. Include description, steps to reproduce, potential impact
-4. Allow 90 days for fix before public disclosure
+If GitHub's private vulnerability reporting is available for this repository, use **Security → Report a vulnerability**. Otherwise, contact the repository owner through the [GitHub profile](https://github.com/arrehmanrehman28-byte) and ask for a private reporting channel before sending technical details.
 
-### What to report:
-- Model injection attacks
-- Data leakage
-- API security issues
-- Dependency vulnerabilities
+A useful report includes the affected commit or component, a concise description of impact, and safe reproduction steps. Please allow time to investigate and coordinate a fix before public disclosure; no fixed response-time or disclosure deadline is promised.
 
-### What NOT to report:
-- Training data quality (use data validation)
-- Model hallucinations (expected LLM behavior)
+## Dependency updates
 
-## Security Best Practices for Users
+Dependabot version-update checks are configured weekly for Python packages and GitHub Actions. Security alerts and automated security fixes also depend on the repository's GitHub settings.
 
-- **Never** commit HF tokens, API keys - Use `.env`
-- **Validate** datasets before training - Prevent injection
-- **Use** SafeTensors (not pickle) - Prevent code execution
-- **Scan** exported GGUF files
-- **Isolate** training in Docker for untrusted data
+## Security guidance for users
 
-## Dependencies
-
-We monitor dependencies via Dependabot. Security updates via PR.
-
-Thank you for keeping LLM Forge secure! 🔒
+- Never commit Hugging Face tokens, API keys, or other credentials. Use environment variables or a local secret manager.
+- Review model, dataset, tokenizer, and dependency licenses and provenance before use or redistribution.
+- Treat uploaded data and model artifacts as untrusted input, and keep private datasets out of public issues and pull requests.
+- Use SafeTensors when the model and toolchain support it; avoid loading untrusted pickle-based checkpoints.
+- Isolate workflows that process untrusted files, and keep the application dependencies patched.
