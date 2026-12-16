@@ -14,6 +14,8 @@ python -m PyInstaller --noconfirm --clean packaging/windows/LLMForgeStudio.spec
 if (-not (Test-Path (Join-Path $bundlePath "LLMForgeStudio.exe"))) {
     throw "PyInstaller did not create dist/LLMForgeStudio/LLMForgeStudio.exe"
 }
+Copy-Item "packaging/windows/README.txt" $bundlePath
+Copy-Item "LICENSE" $bundlePath
 
 Compress-Archive -Path $bundlePath -DestinationPath $archivePath -CompressionLevel Optimal
 Write-Host "Windows portable bundle created: $archivePath"
