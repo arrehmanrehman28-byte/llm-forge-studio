@@ -20,13 +20,16 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
         pip install pytest
+    - name: Verify package install
+      run: python -m pip install --no-deps -e .
     - name: Lint check
       run: |
         python -m py_compile app.py backend/*.py
-    - name: Test imports
+    - name: Test imports and smoke routes
       run: |
         python -c "import backend.utils; print('Utils OK')"
         python -c "import backend.efficiency; print('Efficiency OK')"
+        python -m pytest -q
     - name: Check files
       run: |
         ls -lh README.md colab.ipynb app.py

@@ -1,27 +1,40 @@
-"""
-LLM Forge - FastAPI Backend Server
-Provides API for inference and status
-"""
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional, List
-import os
+"""LLM Forge Studio FastAPI backend for status, inference, and exports."""
+from __future__ import annotations
 
-# Import local modules
+import os
+from typing import List, Optional
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+# Keep imports valid both for ``python -m backend.server`` and the documented
+# ``python backend/server.py`` command.
 try:
-    from .tester import generate_response, batch_inference, calculate_metrics
-    from .utils import get_gpu_info
     from .exporter import export_model, list_exports
+    from .tester import (
+        _have_torch,
+        batch_inference,
+        calculate_metrics,
+        generate_response,
+        mock_generate,
+    )
+    from .utils import MODEL_DB, get_gpu_info
 except ImportError:
-    from tester import generate_response, batch_inference, calculate_metrics
-    from utils import get_gpu_info
     from exporter import export_model, list_exports
+    from tester import (
+        _have_torch,
+        batch_inference,
+        calculate_metrics,
+        generate_response,
+        mock_generate,
+    )
+    from utils import MODEL_DB, get_gpu_info
 
 app = FastAPI(
     title="LLM Forge Studio API",
-    description="Highly Efficient LLM Maker, Trainer, Tester, Exporter",
-    version="1.0.0"
+    description="LLM Forge model status, inference, and export API",
+    version="1.0.0",
 )
 
 app.add_middleware(
@@ -32,6 +45,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 class GenerateRequest(BaseModel):
     prompt: str
     temperature: float = 0.7
@@ -41,16 +55,19 @@ class GenerateRequest(BaseModel):
     repetition_penalty: float = 1.1
     model_path: Optional[str] = "./checkpoints"
 
+
 class BatchRequest(BaseModel):
     prompts: List[str]
     temperature: float = 0.7
     max_tokens: int = 100
 
+
 class ExportRequest(BaseModel):
-    formats: List[str] = ["safetensors"]
+    formats: List[str] = Field(default_factory=lambda: ["safetensors"])
     push_to_hub: bool = False
     hub_model_id: str = "username/my-model"
     ollama_gguf: str = "model-gguf_q4.gguf"
+
 
 @app.get("/")
 def root():
@@ -58,25 +75,29 @@ def root():
         "name": "LLM Forge Studio API",
         "status": "🚀 Running",
         "version": "1.0.0",
-        "endpoints": ["/api/generate", "/api/status", "/api/export", "/docs"]
+        "endpoints": [
+            "/api/generate",
+            "/api/batch",
+            "/api/status",
+            "/api/models",
+            "/api/export",
+            "/docs",
+        ],
     }
+
 
 @app.get("/api/status")
 def get_status():
-    gpu_info = get_gpu_info()
-    exports = list_exports()
     return {
-        "gpu": gpu_info,
-        "exports": exports,
+        "gpu": get_gpu_info(),
+        "exports": list_exports(),
         "checkpoints_exist": os.path.exists("./checkpoints/final_info.json"),
-        "server": "FastAPI - LLM Forge"
+        "server": "FastAPI - LLM Forge",
     }
+
 
 @app.post("/api/generate")
 def api_generate(req: GenerateRequest):
-    from .tester import generate_response, _have_torch
-    from .tester import mock_generate
-
     config = {
         "temperature": req.temperature,
         "max_tokens": req.max_tokens,
@@ -85,44 +106,61 @@ def api_generate(req: GenerateRequest):
         "repetition_penalty": req.repetition_penalty,
     }
 
-    # Use the real trained model if available, else a labelled demo response
+    # Generate from a local checkpoint when the ML runtime is installed. The
+    # tester itself returns an explicitly labelled demo response on failure.
     if _have_torch():
-        full = "".join(generate_response(req.prompt, config,
-                                         model_path=req.model_path,
-                                         model_type="finetuned",
-                                         base_model_id="Qwen/Qwen2-0.5B-Instruct"))
-        response_text = full
+        response_text = "".join(
+            generate_response(
+                req.prompt,
+                config,
+                model_path=req.model_path,
+                model_type="finetuned",
+                base_model_id="Qwen/Qwen2-0.5B-Instruct",
+            )
+        )
     else:
         response_text = mock_generate(req.prompt, config)
 
+    prompt_tokens = len(req.prompt.split())
+    completion_tokens = len(response_text.split())
     return {
         "prompt": req.prompt,
         "response": response_text,
         "config": config,
         "model": req.model_path,
         "usage": {
-            "prompt_tokens": len(req.prompt.split()),
-            "completion_tokens": len(response_text.split()),
-            "total_tokens": len(req.prompt.split()) + len(response_text.split())
-        }
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
     }
+
 
 @app.post("/api/batch")
 def api_batch(req: BatchRequest):
-    results = batch_inference(req.prompts, {"temperature": req.temperature, "max_tokens": req.max_tokens})
+    results = batch_inference(
+        req.prompts,
+        {"temperature": req.temperature, "max_tokens": req.max_tokens},
+    )
     return {"results": results, "count": len(results)}
+
 
 @app.post("/api/export")
 def api_export(req: ExportRequest):
-    result = export_model(req.model_dump())
-    return result
+    # Support both Pydantic v1 and v2.
+    payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+    return export_model(payload)
+
 
 @app.get("/api/models")
 def list_models():
-    from .utils import MODEL_DB
     return {"models": MODEL_DB}
+
 
 if __name__ == "__main__":
     import uvicorn
-    print("🚀 Starting LLM Forge FastAPI on 0.0.0.0:8000")
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+    host = os.environ.get("LLM_FORGE_API_HOST", "0.0.0.0")
+    port = int(os.environ.get("LLM_FORGE_API_PORT", "8000"))
+    print(f"🚀 Starting LLM Forge FastAPI on {host}:{port}")
+    uvicorn.run(app, host=host, port=port)

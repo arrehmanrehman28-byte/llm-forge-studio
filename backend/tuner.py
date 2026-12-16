@@ -10,74 +10,121 @@ import queue
 from typing import Dict, List, Generator
 
 try:
-    from .trainer import _ProgressPump
+    from .trainer import _detect_target_modules
     from .utils import load_training_texts
 except ImportError:
-    from trainer import _ProgressPump
+    from trainer import _detect_target_modules
     from utils import load_training_texts
 
 
 def _training_args(**kwargs) -> Dict:
-    """Build TrainingArguments, dropping kwargs removed in newer transformers (5.x)."""
+    """Build TrainingArguments across supported Transformers 4.x releases."""
     import inspect
     from transformers import TrainingArguments
+
     allowed = set(inspect.signature(TrainingArguments.__init__).parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
+    if "eval_strategy" in kwargs and "eval_strategy" not in allowed and "evaluation_strategy" in allowed:
+        kwargs["evaluation_strategy"] = kwargs.pop("eval_strategy")
+    filtered = {key: value for key, value in kwargs.items() if key in allowed}
     return TrainingArguments(**filtered)
 
 
-def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str) -> float:
-    """Run a real (short) training with given params and return the best val loss."""
+def _real_trial_loss(params: Dict, base_config: Dict, dataset_path: str) -> Dict:
+    """Run one short LoRA trial and report measured train/validation loss."""
+    import os
     import torch
-    from transformers import (AutoModelForCausalLM, AutoTokenizer, TrainingArguments,
-                              Trainer, DataCollatorForSeq2Seq)
     from datasets import Dataset
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer, DataCollatorForLanguageModeling, Trainer
 
     model_id = base_config.get("model_id", "Qwen/Qwen2-0.5B-Instruct")
-    texts, _ = load_training_texts(dataset_path)
+    deduplicate = bool(base_config.get("deduplicate", False))
+    if dataset_path and os.path.isfile(dataset_path):
+        texts, _ = load_training_texts(file_path=dataset_path, deduplicate=deduplicate)
+    else:
+        texts, _ = load_training_texts(hf_dataset_name=dataset_path, deduplicate=deduplicate)
     if not texts:
-        return float("inf")
-    texts = texts[:64]  # cap for speed
+        raise RuntimeError("The tuning dataset did not contain usable text.")
+    texts = texts[:256]
 
     tokenizer = AutoTokenizer.from_pretrained(model_id)
     if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
+        if tokenizer.eos_token is None:
+            tokenizer.add_special_tokens({"pad_token": "<|pad|>"})
+        else:
+            tokenizer.pad_token = tokenizer.eos_token
 
-    ds = Dataset.from_list([{"text": t} for t in texts])
-    ds = ds.map(lambda b: tokenizer(b["text"], truncation=True, max_length=256), batched=True)
+    raw = Dataset.from_list([{"text": text} for text in texts])
+    validation_split = min(max(float(base_config.get("validation_split", 0.1)), 0.0), 0.5)
+    train_raw, eval_raw = raw, None
+    if len(raw) >= 2 and validation_split > 0:
+        split = raw.train_test_split(test_size=validation_split, seed=42)
+        train_raw, eval_raw = split["train"], split["test"]
 
-    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-    model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype,
-                                                 device_map="auto" if torch.cuda.is_available() else None)
-    model.config.use_cache = False
-    if torch.cuda.is_available():
-        model = prepare_model_for_kbit_training(model)
+    def tokenize(batch):
+        return tokenizer(batch["text"], truncation=True, max_length=256)
 
-    peft_config = LoraConfig(
-        r=params.get("lora_r", 16), lora_alpha=32, lora_dropout=0.05,
-        bias="none", task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    def encode(dataset):
+        return dataset.map(tokenize, batched=True, remove_columns=dataset.column_names)
+
+    train_data = encode(train_raw)
+    eval_data = encode(eval_raw) if eval_raw is not None else None
+    has_cuda = torch.cuda.is_available()
+    supports_bf16 = has_cuda and getattr(torch.cuda, "is_bf16_supported", lambda: False)()
+    dtype = torch.bfloat16 if supports_bf16 else (torch.float16 if has_cuda else torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(
+        model_id,
+        torch_dtype=dtype,
+        device_map="auto" if has_cuda else None,
     )
-    model = get_peft_model(model, peft_config)
+    if len(tokenizer) > model.get_input_embeddings().num_embeddings:
+        model.resize_token_embeddings(len(tokenizer))
+    model.config.use_cache = False
 
+    model = get_peft_model(
+        model,
+        LoraConfig(
+            r=int(params.get("lora_r", 16)),
+            lora_alpha=32,
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules=_detect_target_modules(model),
+        ),
+    )
+    trial_id = f"./checkpoints/tune_{int(time.time() * 1000)}"
     args = _training_args(
-        output_dir=f"./checkpoints/tune_{int(time.time())}",
-        num_train_epochs=params.get("epochs", 1),
-        per_device_train_batch_size=params.get("batch_size", 4),
-        learning_rate=params.get("lr", 2e-4),
-        logging_steps=5,
+        output_dir=trial_id,
+        num_train_epochs=int(params.get("epochs", 1)),
+        per_device_train_batch_size=int(params.get("batch_size", 1)),
+        gradient_accumulation_steps=1,
+        learning_rate=float(params.get("lr", 2e-4)),
+        logging_steps=10,
+        eval_strategy="epoch" if eval_data is not None else "no",
         save_strategy="no",
         report_to=[],
-        fp16=torch.cuda.is_available(),
+        bf16=supports_bf16,
+        fp16=has_cuda and not supports_bf16,
         remove_unused_columns=False,
     )
-    trainer = Trainer(model=model, args=args, train_dataset=ds,
-                      data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True))
+    trainer = Trainer(
+        model=model,
+        args=args,
+        train_dataset=train_data,
+        eval_dataset=eval_data,
+        data_collator=DataCollatorForLanguageModeling(tokenizer, mlm=False),
+    )
     trainer.train()
-    # Return final training loss as the trial objective
-    logs = trainer.state.log_history
-    return float(logs[-1]["loss"]) if logs else float("inf")
+    train_losses = [entry["loss"] for entry in trainer.state.log_history if "loss" in entry]
+    if not train_losses:
+        raise RuntimeError("The trial completed without reporting a training loss.")
+    train_loss = float(train_losses[-1])
+    if eval_data is not None:
+        evaluation = trainer.evaluate()
+        if "eval_loss" in evaluation:
+            val_loss = float(evaluation["eval_loss"])
+            return {"objective": val_loss, "train_loss": train_loss, "val_loss": val_loss}
+    return {"objective": train_loss, "train_loss": train_loss, "val_loss": None}
 
 
 def run_tuning_real(search_space: Dict, n_trials: int, base_config: Dict = None, dataset_path: str = None):
@@ -108,37 +155,47 @@ def run_tuning_real(search_space: Dict, n_trials: int, base_config: Dict = None,
             params['batch_size'] = trial.suggest_categorical('batch_size', [1, 2, 4, 8])
         if search_space.get('tune_epochs'):
             params['epochs'] = trial.suggest_categorical('epochs', [1, 2])
-        return _real_trial_loss(params, base_config, dataset_path)
+        measured = _real_trial_loss(params, base_config, dataset_path)
+        trial.set_user_attr("train_loss", measured["train_loss"])
+        trial.set_user_attr("val_loss", measured["val_loss"])
+        trial.set_user_attr("objective_source", "validation" if measured["val_loss"] is not None else "training")
+        return float(measured["objective"])
 
     study = optuna.create_study(direction="minimize")
-    study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
-
-    for t in study.trials:
-        loss = t.value if t.value is not None else float("inf")
+    for trial_number in range(int(n_trials)):
+        study.optimize(objective, n_trials=1, show_progress_bar=False)
+        trial = study.trials[-1]
+        if trial.value is None:
+            raise RuntimeError(f"Optuna trial {trial_number + 1} failed: {trial.state.name}")
+        loss = float(trial.value)
         is_best = loss < best_loss
         if is_best:
             best_loss = loss
-            best_params = dict(t.params)
+            best_params = dict(trial.params)
         trial_result = {
-            "trial": t.number + 1,
-            "params": dict(t.params),
+            "trial": trial.number + 1,
+            "params": dict(trial.params),
             "loss": round(loss, 4),
-            "val_loss": round(loss, 4),
+            "train_loss": trial.user_attrs.get("train_loss"),
+            "val_loss": trial.user_attrs.get("val_loss"),
+            "objective_source": trial.user_attrs.get("objective_source", "training"),
             "is_best": is_best,
             "best_loss": round(best_loss, 4),
         }
         trials.append(trial_result)
-        log = (f"Trial {t.number+1}/{n_trials} | Loss: {loss:.4f} | Params: {dict(t.params)} "
-               f"{'🔥 NEW BEST!' if is_best else ''}")
+        source = trial_result["objective_source"]
+        log = (
+            f"Trial {trial.number + 1}/{n_trials} | {source.title()} objective: {loss:.4f} | "
+            f"Params: {dict(trial.params)} {'NEW BEST' if is_best else ''}"
+        )
         yield {
             "trial": trial_result,
-            "all_trials": trials,
-            "best_params": best_params,
+            "all_trials": list(trials),
+            "best_params": dict(best_params),
             "best_loss": best_loss,
             "log": log,
-            "finished": t.number == n_trials - 1,
+            "finished": trial_number == int(n_trials) - 1,
         }
-        time.sleep(0.1)
 
 
 def run_tuning(search_space: Dict, n_trials: int = 10, base_config: Dict = None, dataset_path: str = None):
@@ -165,7 +222,7 @@ def run_tuning(search_space: Dict, n_trials: int = 10, base_config: Dict = None,
                 if "done" in msg:
                     break
                 if "error" in msg:
-                    yield from _simulate_tuning(search_space, n_trials)
+                    yield msg
                     return
                 yield msg
             return
@@ -198,7 +255,8 @@ def _simulate_tuning(search_space: Dict, n_trials: int) -> Generator[Dict, None,
             best_params = params.copy()
         trial_result = {
             "trial": trial, "params": params, "loss": round(loss, 4),
-            "val_loss": round(loss + random.uniform(0.05, 0.2), 4),
+            "train_loss": None, "val_loss": None,
+            "objective_source": "simulated placeholder",
             "is_best": is_best, "best_loss": round(best_loss, 4),
         }
         trials.append(trial_result)
@@ -211,31 +269,33 @@ def _simulate_tuning(search_space: Dict, n_trials: int) -> Generator[Dict, None,
         time.sleep(0.3)
 
 
-def generate_tuning_code(search_space: Dict, n_trials: int) -> str:
-    return f'''# Python code - Auto Tuning with Optuna (real)
-import optuna
-from transformers import TrainingArguments
-from peft import LoraConfig
+def generate_tuning_code(
+    search_space: Dict,
+    n_trials: int,
+    base_config: Dict = None,
+    dataset_path: str = None,
+) -> str:
+    # Use this module's actual search pipeline for reproducible training trials.
+    config = dict(base_config or {})
+    if dataset_path:
+        config["dataset_path"] = dataset_path
+    return f'''# Reproduce this LLM Forge Studio hyperparameter search.
+# Run from the repository root after installing the optional training dependencies.
+from backend.tuner import run_tuning
 
-def objective(trial):
-    params = {{}}
-    {"params['lr'] = trial.suggest_float('lr', 1e-5, 1e-3, log=True)" if search_space.get('tune_lr') else "# LR not tuned"}
-    {"params['lora_r'] = trial.suggest_categorical('lora_r', [4, 8, 16, 32, 64])" if search_space.get('tune_lora_r') else "# LoRA rank not tuned"}
-    {"params['batch_size'] = trial.suggest_categorical('batch_size', [1, 2, 4, 8])" if search_space.get('tune_batch_size') else "# Batch size not tuned"}
+search_space = {search_space!r}
+base_config = {config!r}
+dataset_path = {dataset_path!r}
+n_trials = {int(n_trials)}
 
-    peft_config = LoraConfig(
-        r=params.get('lora_r', 16),
-        lora_alpha=32,
-        task_type="CAUSAL_LM"
-    )
-
-    # Train and return val loss (real training here)
-    loss = train_and_eval(params)
-    return loss
-
-study = optuna.create_study(direction="minimize")
-study.optimize(objective, n_trials={n_trials})
-
-print(f"Best params: {{study.best_params}}")
-print(f"Best loss: {{study.best_value}}")
+for update in run_tuning(search_space, n_trials, base_config=base_config, dataset_path=dataset_path):
+    if update.get("error"):
+        raise RuntimeError(update["error"])
+    if update.get("log"):
+        print(update["log"])
+    if update.get("SIMULATED"):
+        print("Demo placeholders only; these are not model evaluations.")
+    if update.get("finished"):
+        print(f"Best trial parameters: {{update.get('best_params', {{}})}}")
+        break
 '''

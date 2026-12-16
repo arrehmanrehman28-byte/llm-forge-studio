@@ -18,9 +18,9 @@ SCRATCH_DIR = "./scratch_models"
 os.makedirs(SCRATCH_DIR, exist_ok=True)
 
 try:
-    from .utils import safe_name
+    from .utils import deduplicate_training_texts, safe_name
 except ImportError:
-    from utils import safe_name
+    from utils import deduplicate_training_texts, safe_name
 
 
 def _training_args(**kwargs) -> Any:
@@ -65,10 +65,17 @@ class _Pump:
             self.emit({"type": "done"})
 
     # ---------------- real tokenizer training ----------------
-    def _train_tokenizer(self, dataset_path: str, vocab_size: int, tokenizer_type: str, out_dir: str) -> str:
+    def _train_tokenizer(
+        self,
+        dataset_path: str,
+        vocab_size: int,
+        tokenizer_type: str,
+        out_dir: str,
+        deduplicate: bool = False,
+    ) -> str:
         from tokenizers import Tokenizer, models, trainers, pre_tokenizers
 
-        texts = self._read_texts(dataset_path)
+        texts = self._read_texts(dataset_path, deduplicate=deduplicate)
         if not texts:
             raise RuntimeError("No text found in dataset - cannot train tokenizer")
 
@@ -103,18 +110,18 @@ class _Pump:
         os.remove(tmp_file)
         return str(tok.get_vocab_size())
 
-    def _read_texts(self, dataset_path: str) -> List[str]:
+    def _read_texts(self, dataset_path: str, deduplicate: bool = False) -> List[str]:
         ext = os.path.splitext(dataset_path)[1].lower() if dataset_path else ""
         if ext == ".txt":
             with open(dataset_path, "r", encoding="utf-8", errors="ignore") as f:
-                return [l.strip() for l in f if l.strip()]
+                texts = [line.strip() for line in f if line.strip()]
+            return deduplicate_training_texts(texts)[0] if deduplicate else texts
         if ext in (".csv", ".jsonl", ".json"):
-            from .utils import load_training_texts
             try:
                 from .utils import load_training_texts
             except ImportError:
                 from utils import load_training_texts
-            texts, _ = load_training_texts(dataset_path)
+            texts, _ = load_training_texts(file_path=dataset_path, deduplicate=deduplicate)
             return texts
         return []
 
@@ -134,6 +141,7 @@ class _Pump:
         epochs = int(config.get("epochs", 1))
         batch_size = int(config.get("batch_size", 4))
         lr = float(config.get("lr", 3e-4))
+        deduplicate = bool(config.get("deduplicate", False))
 
         # --- Phase 1: real tokenizer ---
         if config.get("train_tokenizer", True):
@@ -146,7 +154,9 @@ class _Pump:
                            "progress": progress,
                            "log": f"[{datetime.now().strftime('%H:%M:%S')}] [{int(progress*100)}%] {step}...",
                            "vocab_built": int(vocab_size * progress), "finished": i == len(steps) - 1})
-            real_vocab = self._train_tokenizer(dataset_path, vocab_size, tok_type, model_dir)
+            real_vocab = self._train_tokenizer(
+                dataset_path, vocab_size, tok_type, model_dir, deduplicate=deduplicate
+            )
             self.emit({"type": "tokenizer", "step": len(steps), "total": len(steps), "progress": 1.0,
                        "log": f"✅ Tokenizer trained - real vocab size {real_vocab}",
                        "vocab_built": int(real_vocab), "finished": True})
@@ -171,7 +181,7 @@ class _Pump:
             tokenizer = AutoTokenizer.from_pretrained("gpt2")
             vocab_size = tokenizer.vocab_size
 
-        texts = self._read_texts(dataset_path)
+        texts = self._read_texts(dataset_path, deduplicate=deduplicate)
         if not texts:
             raise RuntimeError("No text found in dataset - cannot pre-train")
 
@@ -234,15 +244,16 @@ class _Pump:
 
         history: List[Dict] = []
         best_val = float("inf")
-        last_train_loss = 0.0
+        last_train_loss = None
 
-        def on_log(_args, logs, **kwargs):
+        def on_log(_args, logs, state=None, **kwargs):
             nonlocal best_val, last_train_loss
             if "loss" in logs:
                 last_train_loss = float(logs["loss"])
             entry = {
-                "step": int(logs.get("step", 0)),
-                "train_loss": last_train_loss,
+                "step": int(logs.get("step", getattr(state, "global_step", 0))),
+                "total_steps": int(getattr(state, "max_steps", 0) or 0),
+                "train_loss": float(logs["loss"]) if "loss" in logs else last_train_loss,
                 "learning_rate": float(logs.get("learning_rate", lr)),
                 "epoch": float(logs.get("epoch", 0.0)),
             }
@@ -250,11 +261,8 @@ class _Pump:
                 entry["val_loss"] = float(logs["eval_loss"])
                 best_val = min(best_val, entry["val_loss"])
                 entry["is_best"] = entry["val_loss"] == best_val
-            else:
-                entry["val_loss"] = entry["train_loss"]
-                entry["is_best"] = False
             history.append(entry)
-            self.emit({"type": "metric", "entry": entry, "best_val": best_val})
+            self.emit({"type": "metric", "entry": entry, "best_val": best_val if best_val < float("inf") else None})
 
         trainer.add_callback(_make_scratch_log_callback(on_log))
 
@@ -283,7 +291,13 @@ class _Pump:
         with open(os.path.join(model_dir, "model_info.json"), "w") as f:
             json.dump(final_info, f, indent=2)
 
-        self.emit({"type": "result", "info": final_info, "history": history, "elapsed": elapsed})
+        self.emit({
+            "type": "result",
+            "info": final_info,
+            "history": history,
+            "elapsed": elapsed,
+            "total_steps": int(getattr(trainer.state, "max_steps", 0) or 0),
+        })
 
 
 def _make_scratch_log_callback(on_log):
@@ -293,7 +307,7 @@ def _make_scratch_log_callback(on_log):
     class _ScratchLogCallback(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kwargs):
             if logs is not None:
-                on_log(args, logs)
+                on_log(args, logs, state=state)
 
     return _ScratchLogCallback()
 
@@ -301,11 +315,22 @@ def _make_scratch_log_callback(on_log):
 def train_from_scratch(config: Dict, dataset_path: str = None):
     """Main entry for real from-scratch training."""
     model_name = config.get('model_name', 'my-scratch-llm')
+    hidden_size = int(config.get("hidden_size", get_arch_info(config.get("architecture", "tiny-10M"))["hidden"]))
+    num_heads = int(config.get("num_heads", get_arch_info(config.get("architecture", "tiny-10M"))["heads"]))
+    if hidden_size <= 0 or num_heads <= 0 or hidden_size % num_heads:
+        message = "Hidden size must be a positive multiple of the attention head count."
+        yield {"phase": "model", "log": f"Error: {message}", "finished": True, "error": message}
+        return
     model_dir = os.path.join(SCRATCH_DIR, safe_name(model_name))
     os.makedirs(model_dir, exist_ok=True)
 
     with open(os.path.join(model_dir, "scratch_config.json"), "w") as f:
         json.dump(config, f, indent=2)
+
+    if not dataset_path or not os.path.isfile(dataset_path):
+        message = f"Dataset file not found: {dataset_path or '(none)'}. Upload a CSV, JSONL, JSON, or TXT file first."
+        yield {"phase": "model", "log": f"❌ {message}", "finished": True, "error": message}
+        return
 
     try:
         import torch  # noqa: F401
@@ -331,31 +356,51 @@ def train_from_scratch(config: Dict, dataset_path: str = None):
                 entry = msg["entry"]
                 metrics = {
                     "step": entry["step"],
-                    "total_steps": int(config.get("epochs", 1)) * 50,
+                    "total_steps": entry.get("total_steps", 0),
                     "epoch": entry["epoch"],
-                    "train_loss": entry["train_loss"],
-                    "val_loss": entry["val_loss"],
-                    "best_val_loss": msg["best_val"],
-                    "learning_rate": entry["learning_rate"],
-                    "perplexity": round(math.exp(min(entry["val_loss"], 20)), 2),
+                    "train_loss": entry.get("train_loss"),
+                    "val_loss": entry.get("val_loss"),
+                    "best_val_loss": msg.get("best_val"),
+                    "learning_rate": entry.get("learning_rate"),
+                    "perplexity": round(math.exp(min(entry["val_loss"], 20)), 2) if entry.get("val_loss") is not None else None,
                     "gpu_mem": _gpu_mem_str(),
                     "is_best": entry.get("is_best", False),
                 }
-                log_line = (f"[{datetime.now().strftime('%H:%M:%S')}] Step {entry['step']} | "
-                            f"Loss: {entry['train_loss']:.4f} | Val: {entry['val_loss']:.4f} | "
-                            f"LR: {entry['learning_rate']:.2e} | PPL: {metrics['perplexity']}")
+                train_loss = entry.get("train_loss")
+                val_loss = entry.get("val_loss")
+                log_line = f"[{datetime.now().strftime('%H:%M:%S')}] Step {entry['step']}/{entry.get('total_steps') or '—'}"
+                if train_loss is not None:
+                    log_line += f" | Train loss: {train_loss:.4f}"
+                if val_loss is not None:
+                    log_line += f" | Validation loss: {val_loss:.4f}"
+                if entry.get("learning_rate") is not None:
+                    log_line += f" | LR: {entry['learning_rate']:.2e}"
                 yield {"phase": "model", "metrics": metrics, "log": log_line, "finished": False}
             elif kind == "error":
                 yield {"phase": "model", "log": f"❌ {msg['message']}", "finished": True, "error": msg["message"]}
             elif kind == "result":
                 info = msg["info"]
-                log = (f"✅ From-scratch training complete! {info['params']} params, "
-                       f"final loss {info['final_loss']:.4f}, saved to {info['model_dir']}")
-                yield {"phase": "model", "metrics": {"train_loss": info["final_loss"],
-                                                     "val_loss": info["best_val_loss"],
-                                                     "perplexity": round(math.exp(min(info["best_val_loss"] or 9, 20)), 2)},
-                       "log": log, "finished": True, "model_dir": info["model_dir"],
-                       "info": info}
+                final_loss = info.get("final_loss")
+                log = f"✅ From-scratch training complete! {info['params']} parameters"
+                if final_loss is not None:
+                    log += f", final train loss {final_loss:.4f}"
+                log += f", saved to {info['model_dir']}"
+                final_metrics = {
+                    "step": msg.get("total_steps", 0),
+                    "total_steps": msg.get("total_steps", 0),
+                    "train_loss": final_loss,
+                    "val_loss": info.get("best_val_loss"),
+                    "perplexity": round(math.exp(min(info["best_val_loss"], 20)), 2)
+                    if info.get("best_val_loss") is not None else None,
+                }
+                yield {
+                    "phase": "model",
+                    "metrics": final_metrics,
+                    "log": log,
+                    "finished": True,
+                    "model_dir": info["model_dir"],
+                    "info": info,
+                }
             elif kind == "done":
                 break
     else:
@@ -379,96 +424,29 @@ def _simulate_scratch_training(config: Dict, err: str = ""):
             "gpu_mem": f"{random.uniform(2.1, 5.5):.1f} GB", "is_best": False,
         }
         log_line = f"[{datetime.now().strftime('%H:%M:%S')}] Step {step}/{total_steps} | Loss: {loss:.4f} | PPL: {metrics['perplexity']}"
-        yield {"phase": "model", "metrics": metrics, "log": log_line, "finished": step == total_steps, "SIMULATED": True}
+        yield {"phase": "model", "metrics": metrics, "log": log_line, "finished": False, "SIMULATED": True}
         time.sleep(0.06)
     yield {"phase": "model", "log": f"⚠️ Simulated only (torch not installed: {err}). Install torch for real training.",
            "finished": True, "SIMULATED": True}
 
 
 def generate_scratch_code(config: Dict) -> str:
-    arch = get_arch_info(config.get('architecture', 'tiny-10M'))
-    return f'''# Python Code - Train LLM From Scratch - LLM Forge
-# This creates a BRAND NEW model, not fine-tuning!
+    return f'''# Reproduce this LLM Forge Studio from-scratch training configuration.
+# Run from the repository root after installing the optional training dependencies.
+from backend.scratch import train_from_scratch
 
-from transformers import GPT2Config, GPT2LMHeadModel, TrainingArguments, Trainer, DataCollatorForLanguageModeling
-from tokenizers import Tokenizer, models, trainers, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
-from datasets import Dataset
-import torch
+config = {config!r}
+dataset_path = config.get("dataset_path")
 
-# 1. TRAIN TOKENIZER FROM SCRATCH (on your dataset)
-# ==================================================
-dataset_path = "{config.get('dataset_path', 'data.txt')}"
-
-tokenizer = Tokenizer(models.BPE())
-tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-
-trainer = trainers.BpeTrainer(
-    vocab_size={config.get('vocab_size', 16000)},
-    special_tokens=["<|endoftext|>", "<pad>", "<unk>"]
-)
-
-tokenizer.train([dataset_path], trainer)
-fast_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer)
-fast_tokenizer.pad_token = fast_tokenizer.eos_token
-
-# 2. DEFINE MODEL ARCHITECTURE FROM SCRATCH
-# ==========================================
-model_config = GPT2Config(
-    vocab_size=fast_tokenizer.vocab_size,
-    n_positions={config.get('context_length', 1024)},
-    n_embd={config.get('hidden_size', arch['hidden'])},
-    n_layer={config.get('num_layers', arch['layers'])},
-    n_head={config.get('num_heads', arch['heads'])},
-    n_inner={config.get('intermediate_size', arch['intermediate'])},
-    activation_function="gelu_new",
-)
-
-# Create RANDOMLY INITIALIZED model (from scratch, not from pretrained!)
-model = GPT2LMHeadModel(model_config)
-print(f"✅ New model created from scratch: {{model.num_parameters():,}} params")
-
-# 3. PRE-TRAIN FROM SCRATCH
-# =========================
-texts = [line.strip() for line in open(dataset_path, encoding='utf-8') if line.strip()]
-ds = Dataset.from_list([{{"text": t}} for t in texts])
-ds = ds.map(lambda b: fast_tokenizer(b["text"], truncation=True, max_length={config.get('context_length', 1024)}), batched=True)
-
-training_args = TrainingArguments(
-    output_dir="./scratch_models/{config.get('model_name', 'my-model')}",
-    overwrite_output_dir=True,
-    num_train_epochs={config.get('epochs', 1)},
-    per_device_train_batch_size={config.get('batch_size', 4)},
-    learning_rate={config.get('lr', 3e-4)},
-    warmup_steps=50,
-    lr_scheduler_type="cosine",
-    logging_steps=10,
-    save_strategy="no",
-    report_to="none",
-)
-
-trainer = Trainer(
-    model=model,
-    args=training_args,
-    train_dataset=ds,
-    data_collator=DataCollatorForLanguageModeling(fast_tokenizer, mlm=False),
-)
-trainer.train()
-
-model.save_pretrained("./scratch_models/{config.get('model_name', 'my-model')}")
-fast_tokenizer.save_pretrained("./scratch_models/{config.get('model_name', 'my-model')}")
-
-print("🚀 Model trained FROM SCRATCH! No pretrained weights used.")
+for update in train_from_scratch(config, dataset_path):
+    if update.get("log"):
+        print(update["log"])
+    if update.get("error"):
+        raise RuntimeError(update["error"])
+    if update.get("finished"):
+        if update.get("SIMULATED"):
+            print("No model was trained or saved; install the optional ML runtime.")
+        else:
+            print(f"Saved checkpoint: {{update.get('model_dir') or 'unknown'}}")
+        break
 '''
-
-
-def _gpu_mem_str() -> str:
-    try:
-        import torch
-        if torch.cuda.is_available():
-            allocated = torch.cuda.max_memory_allocated() / 1024**3
-            total = torch.cuda.get_device_properties(0).total_memory / 1024**3
-            return f"{allocated:.1f} GB / {total:.1f} GB"
-    except Exception:
-        pass
-    return "CPU mode"

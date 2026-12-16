@@ -1,31 +1,13 @@
-# LLM Forge Studio - Requirements - Python 3.13 Compatible
-# Works with Gradio 4.44.1 and 5.x, no dependency conflicts
-
-# Core - Always needed - Flexible versions for Python 3.13 Colab
-gradio>=4.44.1
-fastapi
-uvicorn
-pandas>=2.0.0
-numpy>=1.24.0
-plotly>=5.20.0
+# LLM Forge Studio runtime. This is enough to launch the Gradio UI and API
+# in clearly labelled demo mode without downloading a large PyTorch wheel.
+# Keep FastAPI/Starlette in the compatible range for Gradio 4.44.
+gradio==4.44.1
+fastapi>=0.112.4,<0.116
+starlette>=0.40,<0.47
+uvicorn>=0.27,<1
+pandas>=2.0,<3
+numpy>=1.24,<3
+plotly>=5.20,<8
 python-multipart>=0.0.9
-huggingface-hub>=0.25.0
+huggingface-hub>=0.25.2,<1
 safetensors>=0.4.0
-
-# AI/ML - For training
-# NOTE: torch is NOT listed here because a per-line --index-url flag is ignored
-# by pip, and a bare `torch` pulls a huge default CUDA wheel. Install it for
-# your platform BEFORE or AFTER this file:
-#   CPU only:   pip install torch --index-url https://download.pytorch.org/whl/cpu
-#   GPU (CUDA): pip install torch --index-url https://download.pytorch.org/whl/cu121
-# Or just run:  make install        (CPU)  /  make install-gpu  (GPU)
-transformers>=4.40.0
-peft>=0.10.0
-trl>=0.8.0
-accelerate>=0.27.0
-datasets>=2.18.0
-optuna>=3.5.0
-evaluate>=0.4.0
-rouge-score>=0.1.2
-scikit-learn>=1.3.0
-tokenizers>=0.19.0

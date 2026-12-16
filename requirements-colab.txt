@@ -1,16 +1,6 @@
-# Fixed for Colab Python 3.13 - No dependency conflicts - Gradio 5.x compatible
-gradio
-fastapi
-uvicorn
-pandas
-plotly
-python-multipart
-torch --index-url https://download.pytorch.org/whl/cu121
-transformers
-peft
-trl
-accelerate
-datasets
-safetensors
-tokenizers
-huggingface-hub
+# Install through colab.ipynb: the notebook constrains PyTorch to Colab's
+# preinstalled build before resolving the web and optional training packages.
+# A direct pip install outside Colab may select a large platform-default wheel.
+-r requirements.txt
+-r requirements-training.txt
+bitsandbytes>=0.43.0
