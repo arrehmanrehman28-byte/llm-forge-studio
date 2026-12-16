@@ -4,6 +4,12 @@ A local-first Gradio workbench for adapting an existing causal language model or
 
 The interface uses a restrained dark workbench design with a separate tab for each workflow stage.
 
+## Open source and reuse
+
+The first-party LLM Forge Studio source code is released under the **MIT License**; see [`LICENSE`](LICENSE). You may use, modify, and redistribute the code, including commercially, while retaining the required copyright and license notice. Contributions are welcome—see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+MIT applies to this repository's code, not to third-party model weights, datasets, tokenizers, generated checkpoints, or dependencies. Those may have separate access, attribution, and use conditions; check their terms before training, sharing, or deploying them.
+
 ## Workflows
 
 ### Fine-tune an existing model

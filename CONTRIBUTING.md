@@ -14,13 +14,14 @@ Thank you for your interest in contributing! 🎉
    ```bash
    git checkout -b feature/amazing-feature
    ```
-4. **Install dev dependencies**:
+4. **Install the app and development dependencies**:
    ```bash
-   pip install -r requirements.txt
-   pip install black ruff pytest
+   python -m pip install -e ".[dev]"
    ```
+   For real training, install a platform-appropriate PyTorch build and then `requirements-training.txt` (see the README).
 5. **Make changes & test**:
    ```bash
+   make check
    python app.py  # Test UI on http://localhost:7860
    python backend/server.py  # Test API on http://localhost:8000/docs
    ```
@@ -102,6 +103,10 @@ python app.py
 - [ ] Integration with Weights & Biases
 - [ ] One-click deploy to HuggingFace Spaces
 - [ ] Mobile app for testing models
+
+## License and third-party content
+
+The project's first-party code is distributed under the MIT License in [`LICENSE`](LICENSE). When adding third-party code, model weights, datasets, or other assets, retain attribution and document their applicable licenses and access conditions; the repository's MIT license does not override those terms.
 
 ## 📞 Questions?
 
