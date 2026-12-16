@@ -116,8 +116,8 @@ def api_generate(req: GenerateRequest):
         "local_only": req.local_only,
     }
 
-    # Generate from a local checkpoint when the ML runtime is installed. The
-    # tester itself returns an explicitly labelled demo response on failure.
+    # Generate from a local checkpoint when available. Strict local-only mode
+    # reports missing runtimes instead of substituting a placeholder response.
     if _have_torch():
         response_text = "".join(
             generate_response(
@@ -127,6 +127,11 @@ def api_generate(req: GenerateRequest):
                 model_type="finetuned",
                 base_model_id="Qwen/Qwen2-0.5B-Instruct",
             )
+        )
+    elif req.local_only:
+        response_text = (
+            "⚠️ Local-only inference is unavailable because PyTorch and Transformers are not installed. "
+            "Install the optional ML runtime to generate responses."
         )
     else:
         response_text = mock_generate(req.prompt, config)

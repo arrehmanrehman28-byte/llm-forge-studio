@@ -1006,7 +1006,7 @@ with gr.Blocks(
                     max_tokens_slider = gr.Slider(10, 512, value=150, step=10, label="Maximum new tokens")
                     rep_penalty = gr.Slider(1.0, 2.0, value=1.1, step=0.1, label="Repetition penalty")
             with gr.Accordion("Batch prompt evaluation", open=False):
-                gr.Markdown("Upload a CSV with a prompt, text, input, question, or instruction column. Results include the actual inference mode when available; demo replies are not model evaluations.")
+                gr.Markdown("Upload a CSV with a prompt, text, input, question, or instruction column. Results show the inference mode. Strict local-only mode returns an unavailable warning instead of substituting a placeholder; demo replies are not model evaluations.")
                 batch_file = gr.File(label="Prompt CSV", file_types=[".csv"])
                 batch_btn = gr.Button("Run batch", variant="secondary")
                 batch_status = gr.Textbox(label="Batch status")
@@ -1577,7 +1577,16 @@ with gr.Blocks(
             )
             if "demo" in modes:
                 details += " Demo responses are placeholders and are not evaluation results."
-            return result_frame, details, f"Completed · {response_count} responses · {model_id}"
+            unavailable_count = sum(row.get("mode") == "unavailable" for row in results)
+            if unavailable_count:
+                details += (
+                    f" {unavailable_count} response(s) were unavailable; strict local-only mode "
+                    "did not substitute demo output. Check the local model, checkpoint, and runtime."
+                )
+            status = f"Completed · {response_count} responses · {model_id}"
+            if unavailable_count:
+                status += f" · {unavailable_count} unavailable"
+            return result_frame, details, status
         except Exception as exc:
             return None, f"Batch failed: {str(exc)[:300]}", "Run failed. Check the file format and runtime log."
 

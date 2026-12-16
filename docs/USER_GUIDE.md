@@ -77,9 +77,9 @@ This is an experimental educational/research workflow. A randomly initialized mo
 
 The **Evaluation** tab shows the latest completed run's recorded loss history and metadata. Use separate held-out examples for meaningful evaluation. Check task accuracy, factuality, formatting, safety, and failure cases manually; training loss and perplexity alone are not quality scores.
 
-In **Playground**, choose the base model, fine-tuned checkpoint, or from-scratch model and test representative prompts. Fine-tuned adapters use their saved base-model metadata where available. If the ML runtime is missing, output is an explicitly labelled demo placeholder. In strict local-only mode, missing weights or checkpoints produce a cache/checkpoint warning instead of a download or a fake answer.
+In **Playground**, choose the base model, fine-tuned checkpoint, or from-scratch model and test representative prompts. Fine-tuned adapters use their saved base-model metadata where available. In strict local-only mode, missing runtime, weights, or checkpoints produce an unavailable warning instead of a download or a fake answer. If you deliberately disable local-only mode and the ML runtime is missing, output is an explicitly labelled demo placeholder.
 
-For **Batch prompt evaluation**, upload a CSV with a `prompt`, `text`, `input`, `question`, or `instruction` column. The result includes response mode and measured elapsed time. Demo output should not be treated as a model evaluation.
+For **Batch prompt evaluation**, upload a CSV with a `prompt`, `text`, `input`, `question`, or `instruction` column. The result includes response mode and measured elapsed time. Strict local-only mode marks missing-runtime/model rows as unavailable and does not substitute demo answers. Demo output is possible only after explicitly disabling local-only mode and should not be treated as a model evaluation.
 
 ## 5. Hyperparameter search
 
@@ -114,7 +114,7 @@ curl -X POST http://localhost:8000/api/generate \\
   -d '{"prompt":"Summarize this paragraph.","temperature":0.7,"max_tokens":120}'
 ```
 
-Without the ML runtime, the API returns a clearly labelled demo placeholder; with the runtime installed but local weights missing, strict local-only mode returns a warning instead of downloading. Token usage fields are whitespace-based estimates, not counts from the model tokenizer.
+With strict local-only mode enabled (the default), the API returns an unavailable warning if PyTorch/Transformers or the selected local weights are missing; it does not substitute a placeholder answer. A clearly labelled demo placeholder is possible only when you explicitly set `local_only` to `false`. Token usage fields are whitespace-based estimates, not counts from the model tokenizer.
 
 ## Troubleshooting
 

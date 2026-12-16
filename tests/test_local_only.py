@@ -99,6 +99,47 @@ def test_local_only_generation_reports_cache_miss_instead_of_demo(monkeypatch):
     assert "private prompt" not in response
 
 
+def test_local_only_generation_without_runtime_is_an_unavailable_warning(monkeypatch):
+    monkeypatch.setattr(tester, "_have_torch", lambda: False)
+
+    response = "".join(tester.generate_response("private prompt", {"local_only": True}))
+
+    assert "Local-only inference is unavailable" in response
+    assert "Demo placeholder" not in response
+    assert "private prompt" not in response
+
+
+def test_local_only_batch_inference_reports_missing_runtime_without_placeholder(monkeypatch):
+    monkeypatch.setattr(tester, "_have_torch", lambda: False)
+
+    results = tester.batch_inference(["private prompt"], {"local_only": True})
+
+    assert len(results) == 1
+    assert results[0]["mode"] == "unavailable"
+    assert "PyTorch and Transformers are not installed" in results[0]["full_response"]
+    assert "Demo placeholder" not in results[0]["full_response"]
+    assert "private prompt" not in results[0]["full_response"]
+
+
+def test_local_only_batch_inference_reports_checkpoint_miss_without_placeholder(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tester, "_have_torch", lambda: True)
+
+    def fail_to_load(kind, model_id, checkpoint_path, local_only=True):
+        calls.append(local_only)
+        raise FileNotFoundError("weights are not cached")
+
+    monkeypatch.setattr(tester, "_load_model", fail_to_load)
+
+    results = tester.batch_inference(["private prompt"], {"local_only": True})
+
+    assert calls == [True]
+    assert results[0]["mode"] == "unavailable"
+    assert "local folder or cache" in results[0]["full_response"]
+    assert "Demo placeholder" not in results[0]["full_response"]
+    assert "private prompt" not in results[0]["full_response"]
+
+
 def test_local_only_gguf_conversion_will_not_clone_llama_cpp(tmp_path, monkeypatch):
     missing_checkout = tmp_path / "llama.cpp"
     monkeypatch.setattr(exporter, "LLAMA_CPP_DIR", str(missing_checkout))
@@ -186,25 +227,45 @@ def test_generated_model_and_api_snippets_default_to_local_files_only():
 
 
 def test_api_requests_default_to_local_only_and_allow_explicit_opt_out(monkeypatch):
-    captured = {}
+    mock_calls = []
     monkeypatch.setattr(server, "_have_torch", lambda: False)
 
     def fake_placeholder(_prompt, config):
-        captured.update(config)
+        mock_calls.append(config)
         return "labelled demo placeholder"
 
     monkeypatch.setattr(server, "mock_generate", fake_placeholder)
 
     default_response = server.api_generate(server.GenerateRequest(prompt="hello"))
     assert default_response["config"]["local_only"] is True
-    assert captured["local_only"] is True
+    assert "Local-only inference is unavailable" in default_response["response"]
+    assert "placeholder" not in default_response["response"].lower()
+    assert mock_calls == []
 
     online_response = server.api_generate(
         server.GenerateRequest(prompt="hello", local_only=False)
     )
     assert online_response["config"]["local_only"] is False
-    assert captured["local_only"] is False
+    assert online_response["response"] == "labelled demo placeholder"
+    assert mock_calls == [{
+        "temperature": 0.7,
+        "max_tokens": 150,
+        "top_p": 0.9,
+        "top_k": 40,
+        "repetition_penalty": 1.1,
+        "local_only": False,
+    }]
     assert server.ExportRequest().local_only is True
+
+
+def test_api_batch_defaults_to_local_only_unavailable_mode(monkeypatch):
+    monkeypatch.setattr(tester, "_have_torch", lambda: False)
+
+    response = server.api_batch(server.BatchRequest(prompts=["private prompt"]))
+
+    assert response["count"] == 1
+    assert response["results"][0]["mode"] == "unavailable"
+    assert "Demo placeholder" not in response["results"][0]["full_response"]
 
 
 def test_local_api_cors_is_restricted_to_loopback_ui_origins():

@@ -213,7 +213,7 @@ def test_sample_dataset_profile_is_explicit_about_its_preview_quality():
 
 def test_batch_demo_timings_are_measured_and_metrics_do_not_fabricate_speed(monkeypatch):
     monkeypatch.setattr(tester, "_have_torch", lambda: False)
-    results = tester.batch_inference(["first", "second"])
+    results = tester.batch_inference(["first", "second"], {"local_only": False})
 
     assert len(results) == 2
     assert all(row["mode"] == "demo" for row in results)
@@ -250,7 +250,7 @@ def test_api_generate_demo_without_torch(monkeypatch):
         lambda prompt, config: f"Demo response for: {prompt}",
     )
 
-    response = client.post("/api/generate", json={"prompt": "hello"})
+    response = client.post("/api/generate", json={"prompt": "hello", "local_only": False})
 
     assert response.status_code == 200
     payload = response.json()

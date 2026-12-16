@@ -2,8 +2,8 @@
 LLM Forge - Tester Module - REAL Inference
 Loads your actual trained model and generates real responses.
 
-Inference runs locally; strict local-only mode never downloads missing weights and reports cache misses.
-When no model runtime is available, output is an explicitly labelled demo placeholder.
+Inference runs locally; strict local-only mode never downloads missing weights and reports unavailable models.
+Demo placeholders are returned only when Hub access has been explicitly enabled.
 """
 import os
 import csv
@@ -179,7 +179,13 @@ def generate_response(prompt: str, config: Dict = None, model_path: str = None,
     local_only = bool(config.get("local_only", True))
 
     if not _have_torch():
-        yield f"⚠️ PyTorch/transformers not installed - {mock_generate(prompt, config)}"
+        if local_only:
+            yield (
+                "⚠️ Local-only inference is unavailable because PyTorch and Transformers are not installed. "
+                "Install the optional ML runtime to generate responses."
+            )
+        else:
+            yield f"⚠️ PyTorch/transformers not installed - {mock_generate(prompt, config)}"
         return
 
     try:
@@ -241,19 +247,22 @@ def mock_generate(prompt: str, config: Dict = None) -> str:
 def batch_inference(prompts: List[str], config: Dict = None,
                     base_model_id: str = "Qwen/Qwen2-0.5B-Instruct") -> List[Dict]:
     results = []
-    model_type = (config or {}).get("model_type", "finetuned")
+    settings = config or {}
+    model_type = settings.get("model_type", "finetuned")
+    local_only = bool(settings.get("local_only", True))
     use_real = _have_torch()
     entry = None
+    load_error = None
     if use_real:
         try:
             entry = _load_model(
                 model_type,
                 base_model_id,
-                (config or {}).get("model_path"),
-                local_only=bool((config or {}).get("local_only", True)),
+                settings.get("model_path"),
+                local_only=local_only,
             )
-        except Exception:
-            entry = None
+        except Exception as exc:
+            load_error = str(exc)
 
     for i, prompt in enumerate(prompts):
         if not prompt or not str(prompt).strip():
@@ -261,10 +270,33 @@ def batch_inference(prompts: List[str], config: Dict = None,
         p = str(prompt)
         item_started = time.perf_counter()
         if entry:
-            response = _generate_once(entry, p, config or {})
-            mode = "real"
+            try:
+                response = _generate_once(entry, p, settings)
+                mode = "real"
+            except Exception as exc:
+                if not local_only:
+                    raise
+                response = (
+                    "⚠️ Local-only inference failed; no model response was generated. "
+                    f"Details: {str(exc)[:160]}"
+                )
+                mode = "unavailable"
+        elif local_only:
+            if not use_real:
+                response = (
+                    "⚠️ Local-only inference is unavailable because PyTorch and Transformers are not installed. "
+                    "Install the optional ML runtime to generate responses."
+                )
+            else:
+                response = (
+                    "⚠️ Local-only inference could not load a usable model from the selected local folder or cache. "
+                    "Check the model/checkpoint and its dependencies."
+                )
+                if load_error:
+                    response += f" Details: {load_error[:160]}"
+            mode = "unavailable"
         else:
-            response = mock_generate(p, config)
+            response = mock_generate(p, settings)
             mode = "demo"
         elapsed = time.perf_counter() - item_started
         results.append({

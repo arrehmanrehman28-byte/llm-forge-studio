@@ -25,7 +25,7 @@ Build a repeatable workflow for selecting a base model, preparing data, running 
 - **Evaluation and testing:** recorded Trainer metrics, chat playground, batch prompts, base/checkpoint comparisons, and Optuna search.
 - **Export and API:** SafeTensors, PyTorch, GGUF, ONNX/Ollama options where dependencies support them, plus an optional FastAPI service.
 
-Hardware and format support vary. The app reports missing runtimes and labels placeholder responses; demo output is not model output or evaluation evidence.
+Hardware and format support vary. Strict local-only inference reports unavailable runtimes or weights rather than substituting output. If you explicitly disable local-only mode, any demo placeholder is labelled and is not model output or evaluation evidence.
 
 ## Quick start: launch the UI
 

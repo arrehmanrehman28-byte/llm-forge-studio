@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-No tagged releases have been published yet, so there is no release-based support window. Please include the commit or version you are using when reporting a security issue. Security fixes, when made, will be applied to the default branch.
+The latest published release is [v1.0.0](https://github.com/arrehmanrehman28-byte/llm-forge-studio/releases/tag/v1.0.0). The project does not promise a fixed support window or security backports for any particular release. Please include the version or commit you are using when reporting a security issue. Fixes may land on the active development branch and be included in a future release.
 
 ## Reporting a vulnerability
 
