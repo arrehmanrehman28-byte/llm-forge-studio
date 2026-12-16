@@ -18,6 +18,25 @@ def test_csv_training_reads_in_chunks_and_respects_example_limit(tmp_path, monke
     assert "read limit: 3" in message
 
 
+def test_csv_limit_caps_chunk_size(tmp_path, monkeypatch):
+    source = tmp_path / "training.csv"
+    pd.DataFrame({"text": [f"example {index}" for index in range(10)]}).to_csv(source, index=False)
+    monkeypatch.setattr(utils, "CSV_CHUNK_SIZE", 10_000)
+    original_read_csv = utils.pd.read_csv
+    requested_chunk_sizes = []
+
+    def tracked_read_csv(*args, **kwargs):
+        requested_chunk_sizes.append(kwargs.get("chunksize"))
+        return original_read_csv(*args, **kwargs)
+
+    monkeypatch.setattr(utils.pd, "read_csv", tracked_read_csv)
+
+    texts, _message = utils.load_training_texts(str(source), max_examples=3)
+
+    assert texts == ["example 0", "example 1", "example 2"]
+    assert requested_chunk_sizes == [3]
+
+
 def test_csv_training_falls_back_to_latin1_with_chunked_reader(tmp_path, monkeypatch):
     source = tmp_path / "legacy.csv"
     source.write_bytes(b"text\ncaf\xe9\n")

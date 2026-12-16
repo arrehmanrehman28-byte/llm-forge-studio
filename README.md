@@ -90,7 +90,11 @@ The fine-tuning loader recognizes common fields:
 | Prompt/completion | `prompt` and `completion` |
 | Question/answer | `question` and `answer` |
 
-Previews of CSV, JSONL, TXT, and Hub data read at most the first 100 rows. A JSON preview must parse the complete JSON document, so prefer JSONL for very large files. Training still loads the selected text examples into memory. Hyperparameter search processes at most the first 256 usable examples per trial; CSV, JSONL, TXT, and Hub inputs are read incrementally, while a single-document JSON file must still be parsed in full. Keep an untouched copy of source data. Review data quality, privacy, provenance, and license terms before training or sharing. The historical corpora in [`examples/datasets/`](examples/datasets/README.md) are retained as format examples; some include outdated or unverified claims. They are not curated training data, benchmarks, or evidence of model quality—review and sanitize them before use.
+Previews show at most 100 rows. CSV, JSONL, TXT, and Hub previews read incrementally; a single-document JSON preview still parses the full document, so prefer JSONL for very large files. Training keeps the selected text examples in memory.
+
+Hyperparameter search loads up to the first 256 usable examples once and reuses that sample across trials. CSV, JSONL, TXT, and Hub sources are read incrementally for this bounded sample; a single-document JSON file must still be parsed in full.
+
+Keep an untouched copy of source data. Review data quality, privacy, provenance, and license terms before training or sharing. The historical corpora in [`examples/datasets/`](examples/datasets/README.md) are retained as format examples; some include outdated or unverified claims. They are not curated training data, benchmarks, or evidence of model quality—review and sanitize them before use.
 
 ## Optional API and Docker
 

@@ -47,6 +47,8 @@ Supported formats and common fields:
 
 The validation slider controls the held-out split when the dataset has enough examples. After loading, the **Dataset quality snapshot** profiles up to the first 100 preview rows: it reports usable/blank examples, duplicate text, recognized field mapping, approximate word lengths, and an estimated preview split. These are not tokenizer counts or a full-dataset audit. The **Remove duplicate examples before training** option drops examples that match after case and whitespace normalization across fine-tuning, hyperparameter trials, and scratch runs; it is opt-in. Use clean, representative examples and keep a separate copy of your source data. The repository's `sample_data.csv` is only for checking the workflow; it is not suitable evidence of model quality.
 
+Dataset previews display up to 100 rows. A single-document JSON file must be parsed in full to preview it, so use JSONL for very large files when possible. Training still keeps selected text examples in memory.
+
 ### Configure and run training
 
 In **Train & fine-tune**, choose one of:
@@ -77,7 +79,7 @@ For **Batch prompt evaluation**, upload a CSV with a `prompt`, `text`, `input`, 
 
 ## 5. Hyperparameter search
 
-The **Hyperparameter search** tab runs short LoRA training trials with Optuna when the optional ML runtime is installed. Each trial processes at most the first 256 usable examples; CSV, JSONL, TXT, and Hub inputs are read incrementally for this bounded sample, while a single-document JSON file must still be parsed in full. The objective is based on validation loss when a held-out split is available; otherwise, it uses training loss. Search results are starting points, not guarantees—run and evaluate the chosen settings separately.
+The **Hyperparameter search** tab runs short LoRA training trials with Optuna when the optional ML runtime is installed. A search loads up to the first 256 usable examples once and reuses that sample across its trials. CSV, JSONL, TXT, and Hub inputs are read incrementally for this bounded sample, while a single-document JSON file must still be parsed in full. The objective is based on validation loss when a held-out split is available; otherwise, it uses training loss. Search results are starting points, not guarantees—run and evaluate the chosen settings separately.
 
 If Optuna is missing, the tab can show clearly labelled random demo placeholders. If a real trial fails, the error is shown rather than silently replaced with random results.
 

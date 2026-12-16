@@ -42,7 +42,8 @@ def _read_csv_training_texts(
 ) -> List[str]:
     """Read CSV text in bounded chunks without constructing a Series per row."""
     texts: List[str] = []
-    with pd.read_csv(file_path, encoding=encoding, chunksize=CSV_CHUNK_SIZE) as chunks:
+    chunk_size = min(CSV_CHUNK_SIZE, max_examples) if max_examples is not None else CSV_CHUNK_SIZE
+    with pd.read_csv(file_path, encoding=encoding, chunksize=chunk_size) as chunks:
         for frame in chunks:
             columns = frame.columns
             for row in frame.itertuples(index=False, name=None):
