@@ -73,7 +73,7 @@ For Google Colab, open [`colab.ipynb`](colab.ipynb). It checks the runtime, refr
 
 1. **Base model:** select a catalog model or enter a Hugging Face model ID; review its model card, access requirements, license, and hardware needs.
 2. **Dataset:** preview supported formats. The quality snapshot covers up to the first 100 rows; word counts and split counts are estimates, not tokenizer measurements or a full audit.
-3. **Train:** choose LoRA, QLoRA, or full fine-tuning. Optional deduplication removes examples matching after case/whitespace normalization. Early stopping requires validation data; when validation is available, the best checkpoint by validation loss is restored before saving.
+3. **Train:** in the Dataset tab, use **Apply beginner setup** to prefill a one-epoch LoRA run with conservative batch/sequence settings, then review and start it yourself. Or customize LoRA, QLoRA, or full fine-tuning settings. Optional deduplication removes examples matching after case/whitespace normalization. Early stopping requires validation data; when validation is available, the best checkpoint by validation loss is restored before saving.
 4. **Evaluate:** inspect recorded training signals and use representative held-out prompts. Training loss alone does not establish task quality.
 5. **Playground / Export:** test a real checkpoint and export formats supported by the installed conversion tools.
 

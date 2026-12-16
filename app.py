@@ -210,6 +210,44 @@ def model_id_from_choice(choice, custom_id=""):
     return str(custom_id or "").strip() if model_id == "custom" else str(model_id or "").strip()
 
 
+STARTER_TRAINING_SETTINGS = {
+    "training_method": "LoRA adapters",
+    "epochs": 1,
+    "batch_size": 1,
+    "learning_rate": "2e-4",
+    "grad_accum": 4,
+    "lora_rank": 8,
+    "lora_alpha": 16,
+    "lora_dropout": 0.05,
+    "use_dora": False,
+    "use_neftune": False,
+    "use_packing": False,
+    "use_rs_lora": False,
+    "use_flash": False,
+    "use_checkpointing": True,
+    "precision": "auto",
+    "optimizer": "auto",
+    "max_seq_len": 512,
+    "early_stopping": False,
+    "early_stopping_patience": 2,
+}
+
+
+def starter_training_config(model_choice, custom_id=""):
+    """Return a beginner-friendly run preset, or None for an incomplete custom model."""
+    model_choice = model_choice if model_choice in MODELS else MODELS[0]
+    model_id = model_id_from_choice(model_choice, custom_id)
+    if not model_id:
+        return None
+    custom_model_id = str(custom_id or "").strip() if clean_id(model_choice) == "custom" else ""
+    return {
+        "model_choice": model_choice,
+        "custom_model_id": custom_model_id,
+        "model_id": model_id,
+        **STARTER_TRAINING_SETTINGS,
+    }
+
+
 def gpu_html():
     info = get_gpu_info()
     has_torch = info.get("torch_version", "Not installed") != "Not installed"
@@ -810,9 +848,16 @@ with gr.Blocks(
                     data_status = gr.Textbox(label="Dataset status", lines=3, value="No dataset loaded.")
                     data_preview = gr.Dataframe(label="Preview (first 20 rows)", wrap=True, interactive=False)
                     data_quality_report = gr.HTML(dataset_quality_html(None, 0.1))
+                    gr.Markdown(
+                        "**New to fine-tuning?** Apply the starter setup to fill in LoRA, one epoch, "
+                        "batch size 1, and a 512-token limit for your selected model. It only fills "
+                        "the form—review it and click Start training when ready. Training still needs "
+                        "the optional ML runtime and model weights."
+                    )
                     with gr.Row():
-                        dataset_to_training_btn = gr.Button("Continue to fine-tuning →", variant="primary")
-                        dataset_to_scratch_btn = gr.Button("Continue to from scratch →", variant="secondary")
+                        dataset_to_training_btn = gr.Button("Apply beginner setup →", variant="primary")
+                        dataset_advanced_btn = gr.Button("Customize settings →", variant="secondary")
+                    dataset_to_scratch_btn = gr.Button("Continue to from scratch →", variant="secondary")
             with gr.Accordion("Dataset loading code", open=False):
                 data_code = gr.Code(language="python", label="Python example")
 
@@ -1012,12 +1057,97 @@ with gr.Blocks(
             return gr.update(selected=tab_id)
         return update_selected_tab
 
+    starter_setup_outputs = [
+        model_dropdown,
+        custom_model_id,
+        training_method,
+        epochs,
+        batch_size,
+        lr,
+        grad_accum,
+        lora_r,
+        lora_alpha,
+        lora_dropout,
+        use_dora,
+        use_neftune,
+        use_packing,
+        use_rs_lora,
+        use_flash,
+        use_grad_checkpoint,
+        precision,
+        optimizer,
+        max_seq_len,
+        use_early_stopping,
+        early_stop_patience,
+        train_status,
+        run_config_card,
+        workflow_tabs,
+        data_status,
+    ]
+
+    def apply_starter_training(model_choice, custom_id, dataset_source):
+        """Fill a conservative beginner preset without starting a model download or run."""
+        if not dataset_source:
+            message = "Load a dataset above first. No training settings were changed."
+            return tuple(gr.update() for _ in starter_setup_outputs[:-1]) + (message,)
+
+        config = starter_training_config(model_choice, custom_id)
+        if config is None:
+            message = "Enter a custom Hugging Face model ID in the Base model tab, or choose a catalog model."
+            return tuple(gr.update() for _ in starter_setup_outputs[:-1]) + (message,)
+
+        model_id = escape(config["model_id"])
+        status = (
+            f"Starter settings are ready for {config['model_id']}. Review the run summary and model "
+            "requirements, then click Start training when you are ready."
+        )
+        summary = f"""
+        <div class='card-green'>
+          <div style='font-weight:750;color:#c8fff4;'>Beginner setup applied · no run started</div>
+          <div style='margin-top:8px;'>Base model: <b>{model_id}</b></div>
+          <div style='margin-top:5px;'>LoRA · 1 epoch · batch size 1 · 512-token limit · gradient checkpointing on</div>
+          <div style='margin-top:8px;color:#91a1b8;font-size:12px;'>Review model access, licensing, data rights, and available compute before starting. Model weights may need to download.</div>
+        </div>
+        """
+        return (
+            config["model_choice"],
+            config["custom_model_id"],
+            config["training_method"],
+            config["epochs"],
+            config["batch_size"],
+            config["learning_rate"],
+            config["grad_accum"],
+            config["lora_rank"],
+            config["lora_alpha"],
+            config["lora_dropout"],
+            config["use_dora"],
+            config["use_neftune"],
+            config["use_packing"],
+            config["use_rs_lora"],
+            config["use_flash"],
+            config["use_checkpointing"],
+            config["precision"],
+            config["optimizer"],
+            config["max_seq_len"],
+            config["early_stopping"],
+            config["early_stopping_patience"],
+            status,
+            summary,
+            gr.update(selected="training"),
+            gr.update(),
+        )
+
     start_finetune_btn.click(select_tab("base-model"), None, workflow_tabs, queue=False)
     start_scratch_btn.click(select_tab("from-scratch"), None, workflow_tabs, queue=False)
     open_dataset_btn.click(select_tab("dataset"), None, workflow_tabs, queue=False)
     continue_to_dataset_btn.click(select_tab("dataset"), None, workflow_tabs, queue=False)
     scratch_open_dataset_btn.click(select_tab("dataset"), None, workflow_tabs, queue=False)
-    dataset_to_training_btn.click(select_tab("training"), None, workflow_tabs, queue=False)
+    dataset_to_training_btn.click(
+        apply_starter_training,
+        [model_dropdown, custom_model_id, dataset_path],
+        starter_setup_outputs,
+    )
+    dataset_advanced_btn.click(select_tab("training"), None, workflow_tabs, queue=False)
     dataset_to_scratch_btn.click(select_tab("from-scratch"), None, workflow_tabs, queue=False)
     training_to_evaluation_btn.click(select_tab("evaluation"), None, workflow_tabs, queue=False)
     training_to_playground_btn.click(select_tab("playground"), None, workflow_tabs, queue=False)

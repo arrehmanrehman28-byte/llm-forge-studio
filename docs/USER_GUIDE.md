@@ -49,6 +49,8 @@ The validation slider controls the held-out split when the dataset has enough ex
 
 Dataset previews display up to 100 rows. A single-document JSON file must be parsed in full to preview it, so use JSONL for very large files when possible. Training still keeps selected text examples in memory.
 
+For a simpler first run, click **Apply beginner setup** after loading the dataset. It fills the form using the currently selected base model, LoRA, one epoch, batch size 1, and a 512-token limit. It does not start training; review the settings, model requirements, and data rights before clicking **Start training**.
+
 ### Configure and run training
 
 In **Train & fine-tune**, choose one of:
